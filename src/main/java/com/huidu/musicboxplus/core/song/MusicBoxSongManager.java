@@ -30,9 +30,7 @@ public final class MusicBoxSongManager {
     private static final AtomicBoolean isLoaded = new AtomicBoolean(false);
     private static final int MIN_KEYWORD_LENGTH = 2;
     private static final int MAX_KEYWORDS_PER_SONG = 200;
-    // What separates search tokens: anything that is not a letter or a digit.
-    private static final java.util.regex.Pattern TOKEN_SEPARATOR =
-            java.util.regex.Pattern.compile("[^\\p{IsAlphabetic}\\p{IsDigit}]+");
+    private static final String INCOMPLETE_SEARCH_INDEX = "\u0000index-incomplete";
 
     private static int getMaxKeywordLength() {
         return MusicBox.getInstance().getConfigObject().getSearch().getMaxKeywordLength();
@@ -277,42 +275,46 @@ public final class MusicBoxSongManager {
         }
         CatalogSnapshot<MusicBoxSongContainer, MusicBoxSong> catalog = catalogRef.get();
         SearchQuery searchQuery = SearchQuery.parse(query);
-        return catalog.search(searchQuery.cacheKey(), captured -> searchWithIndex(captured, searchQuery));
+        return catalog.search(searchQuery.cacheKey(), captured -> searchWithIndex(captured, searchQuery, getMaxKeywordLength()));
     }
 
-    private static List<MusicBoxSong> searchWithIndex(
-            CatalogSnapshot<MusicBoxSongContainer, MusicBoxSong> catalog, SearchQuery searchQuery) {
+    static List<MusicBoxSong> searchWithIndex(
+            CatalogSnapshot<MusicBoxSongContainer, MusicBoxSong> catalog, SearchQuery searchQuery, int maxLength) {
         String lowerQuery = searchQuery.textQuery();
         if (lowerQuery.isEmpty()) {
             return filterSongs(catalog.songs, searchQuery);
         }
-        if (lowerQuery.length() < MIN_KEYWORD_LENGTH) {
+        if (lowerQuery.length() < MIN_KEYWORD_LENGTH || lowerQuery.length() > maxLength) {
             return searchLinear(catalog, searchQuery);
         }
-
-        List<String> queryTokens = tokenizeSearchText(lowerQuery);
-        if (queryTokens.isEmpty()) {
-            return searchLinear(catalog, searchQuery);
-        }
-
+        // The text matcher accepts substrings inside words, so whole-word index entries cannot
+        // safely narrow its candidates ("sun" must find "Sunrise"). Use a bigram index, which
+        // yields a superset for every substring query. Songs omitted by configured index limits
+        // stay in an explicit fallback set, so they are still checked for every query.
         Set<MusicBoxSong> resultSet = null;
-        for (String token : queryTokens) {
-            Set<MusicBoxSong> tokenMatches = catalog.keywords.get(token);
-            if (tokenMatches == null || tokenMatches.isEmpty()) {
-                return searchLinear(catalog, searchQuery);
+        boolean missingIndexedBigram = false;
+        for (int index = 0; index < lowerQuery.length() - 1; index++) {
+            String bigram = lowerQuery.substring(index, index + 2);
+            Set<MusicBoxSong> bigramMatches = catalog.keywords.get(bigram);
+            if (bigramMatches == null || bigramMatches.isEmpty()) {
+                missingIndexedBigram = true;
+                break;
             }
             if (resultSet == null) {
-                resultSet = new HashSet<>(tokenMatches);
+                resultSet = new HashSet<>(bigramMatches);
             } else {
-                resultSet.retainAll(tokenMatches);
+                resultSet.retainAll(bigramMatches);
             }
             if (resultSet.isEmpty()) {
-                return Collections.emptyList();
+                break;
             }
         }
-        if (resultSet == null || resultSet.isEmpty()) {
-            return searchLinear(catalog, searchQuery);
+        Set<MusicBoxSong> unindexedSongs = catalog.keywords.get(INCOMPLETE_SEARCH_INDEX);
+        if (resultSet == null || missingIndexedBigram) {
+            resultSet = new HashSet<>();
         }
+        if (unindexedSongs != null) resultSet.addAll(unindexedSongs);
+        if (resultSet.isEmpty()) return Collections.emptyList();
         return filterSongs(resultSet, searchQuery);
     }
 
@@ -380,66 +382,47 @@ public final class MusicBoxSongManager {
     }
 
     private static Map<String, Set<MusicBoxSong>> buildKeywordIndex(List<MusicBoxSong> songs) {
+        return buildKeywordIndex(songs, getMaxKeywordIndexSize(), MAX_KEYWORDS_PER_SONG);
+    }
+
+    static Map<String, Set<MusicBoxSong>> buildKeywordIndex(
+            List<MusicBoxSong> songs, int maxIndexSize, int maxBigramsPerSong) {
         Map<String, Set<MusicBoxSong>> newIndex = new HashMap<>();
+        Set<MusicBoxSong> unindexedSongs = new HashSet<>();
         for (MusicBoxSong song : songs) {
-            indexSongKeywords(song, song.getName(), newIndex);
+            Set<String> bigrams = new HashSet<>();
+            collectBigrams(song.getName(), bigrams, maxBigramsPerSong);
             for (String alias : song.getAliases()) {
-                indexSongKeywords(song, alias, newIndex);
+                collectBigrams(alias, bigrams, maxBigramsPerSong);
             }
             for (String tag : song.getTags()) {
-                indexSongKeywords(song, tag, newIndex);
+                collectBigrams(tag, bigrams, maxBigramsPerSong);
+            }
+            if (bigrams.size() > maxBigramsPerSong) {
+                unindexedSongs.add(song);
+                continue;
+            }
+            long newKeys = bigrams.stream().filter(key -> !newIndex.containsKey(key)).count();
+            if (newIndex.size() + newKeys > maxIndexSize) {
+                unindexedSongs.add(song);
+                continue;
+            }
+            for (String bigram : bigrams) {
+                newIndex.computeIfAbsent(bigram, ignored -> new HashSet<>()).add(song);
             }
         }
+        if (!unindexedSongs.isEmpty()) newIndex.put(INCOMPLETE_SEARCH_INDEX, unindexedSongs);
         return newIndex;
     }
 
-    private static void indexSongKeywords(MusicBoxSong song, String text, Map<String, Set<MusicBoxSong>> index) {
-        if (text == null || text.length() < MIN_KEYWORD_LENGTH) {
+    private static void collectBigrams(String text, Set<String> bigrams, int limit) {
+        if (text == null) {
             return;
         }
-
-        int keywordCount = 0;
-        int maxKeywordIndexSize = getMaxKeywordIndexSize();
-        for (String keyword : tokenizeSearchText(text)) {
-            if (keywordCount >= MAX_KEYWORDS_PER_SONG || index.size() >= maxKeywordIndexSize) {
-                return;
-            }
-            if (index.computeIfAbsent(keyword, k -> new HashSet<>()).add(song)) {
-                keywordCount++;
-            }
+        String normalized = text.toLowerCase(Locale.ROOT);
+        for (int index = 0; index < normalized.length() - 1 && bigrams.size() <= limit; index++) {
+            bigrams.add(normalized.substring(index, index + 2));
         }
-    }
-
-    private static List<String> tokenizeSearchText(String text) {
-        if (text == null || text.isBlank()) {
-            return Collections.emptyList();
-        }
-
-        String normalized = text.toLowerCase(Locale.ROOT).replace('_', ' ').trim();
-        if (normalized.isEmpty()) {
-            return Collections.emptyList();
-        }
-
-        LinkedHashMap<String, Boolean> tokens = new LinkedHashMap<>();
-        int maxKeywordLength = Math.max(MIN_KEYWORD_LENGTH, getMaxKeywordLength());
-        // Precompiled: String.split(regex) compiles a fresh Pattern per call, and this runs once per
-        // song name plus once per alias and per tag on every index rebuild -- tens of thousands of
-        // compilations for a large library, each on the main thread during an alias edit.
-        for (String token : TOKEN_SEPARATOR.split(normalized)) {
-            if (token.length() < MIN_KEYWORD_LENGTH) {
-                continue;
-            }
-            if (token.length() > maxKeywordLength) {
-                token = token.substring(0, maxKeywordLength);
-            }
-            tokens.put(token, Boolean.TRUE);
-        }
-
-        if (tokens.isEmpty() && normalized.length() >= MIN_KEYWORD_LENGTH) {
-            String fallback = normalized.length() > maxKeywordLength ? normalized.substring(0, maxKeywordLength) : normalized;
-            tokens.put(fallback, Boolean.TRUE);
-        }
-        return new ArrayList<>(tokens.keySet());
     }
 
     public static void clearSearchCache() {
@@ -522,7 +505,7 @@ public final class MusicBoxSongManager {
         }
     }
 
-    private record SearchQuery(
+    record SearchQuery(
         String textQuery,
         List<String> tags,
         List<String> authors,
@@ -532,7 +515,7 @@ public final class MusicBoxSongManager {
     ) {
         private static final Set<String> FILTER_KEYS = Set.of("tag", "author", "original", "folder", "container", "type");
 
-        private static SearchQuery parse(String rawQuery) {
+        static SearchQuery parse(String rawQuery) {
             if (rawQuery == null) {
                 return new SearchQuery("", List.of(), List.of(), List.of(), List.of(), Set.of());
             }

@@ -35,6 +35,7 @@ public final class PlaybackCursor {
     private int firstEmittedTick = -1;
     private long accumulatedNanos;
     private boolean playing;
+    private volatile long playbackVersion;
 
     public PlaybackCursor(CompiledSong song) {
         this.song = song;
@@ -49,6 +50,7 @@ public final class PlaybackCursor {
     // Swapping songs restarts from the beginning; the accumulator is dropped so the new song
     // does not inherit a partial tick from the old tempo.
     public synchronized void setSong(CompiledSong song) {
+        playbackVersion++;
         this.song = song;
         this.tick = -1;
         this.firstEmittedTick = -1;
@@ -63,6 +65,7 @@ public final class PlaybackCursor {
     // The accumulator is rescaled so the fraction of a tick already elapsed is preserved rather
     // than being reinterpreted against the new period, which would nudge the beat.
     public synchronized void setSpeed(float speed) {
+        if (!Float.isFinite(speed)) return;
         float next = Math.max(MIN_SPEED, speed);
         if (next == this.speed) {
             return;
@@ -85,9 +88,14 @@ public final class PlaybackCursor {
         if (this.playing == playing) {
             return;
         }
+        playbackVersion++;
         this.playing = playing;
         // Time spent paused must not turn into a burst of ticks on resume.
         this.accumulatedNanos = 0;
+    }
+
+    public long playbackVersion() {
+        return playbackVersion;
     }
 
     public synchronized int tick() {
@@ -98,6 +106,7 @@ public final class PlaybackCursor {
     // A negative request is treated as "from the start": the old -1 produced a bogus empty tick
     // (tick = -2 -> next emitted tick -1), which external API callers could trigger.
     public synchronized void seek(int tick) {
+        playbackVersion++;
         this.tick = Math.max(0, tick) - 1;
         this.firstEmittedTick = -1;
         this.accumulatedNanos = 0;
@@ -116,23 +125,48 @@ public final class PlaybackCursor {
             return 0;
         }
 
-        long period = tickPeriodNanos();
-        if (period <= 0) {
-            return 0;
+        long remainingNanos = elapsedNanos;
+        long partialNanos = accumulatedNanos;
+        int nextTick = tick + 1;
+        int remainingTicks = song.lengthTicks() - nextTick + 1;
+        long due = 0;
+
+        // Tempo markers are sparse, so advance a whole constant-tempo segment at a time. This
+        // keeps large clock stalls bounded by the number of tempo changes instead of the number
+        // of skipped song ticks.
+        while (remainingTicks > 0) {
+            long period = tickPeriodNanos(nextTick);
+            if (period <= 0) {
+                return 0;
+            }
+            int boundary = Math.min(remainingTicks,
+                    song.nextTempoChangeTick(nextTick) - nextTick);
+            long wholePeriods = remainingNanos / period;
+            long remainder = remainingNanos % period;
+            long partialAndRemainder = partialNanos + remainder;
+            long segmentDue = wholePeriods + partialAndRemainder / period;
+            if (segmentDue < boundary) {
+                due += segmentDue;
+                partialNanos = partialAndRemainder % period;
+                remainingNanos = 0;
+                break;
+            }
+
+            // segmentDue >= boundary guarantees this multiplication and addition are at most
+            // remainingNanos, even for unusually slow songs.
+            long consumed = (period - partialNanos) + (boundary - 1L) * period;
+            remainingNanos -= consumed;
+            due += boundary;
+            nextTick += boundary;
+            remainingTicks -= boundary;
+            partialNanos = 0;
         }
 
-        accumulatedNanos += elapsedNanos;
-        long due = accumulatedNanos / period;
         if (due <= 0) {
+            accumulatedNanos = partialNanos;
             return 0;
         }
-        accumulatedNanos -= due * period;
-
-        // Never past the end of the song.
-        long remaining = (long) song.lengthTicks() - tick;
-        if (due > remaining) {
-            due = remaining;
-        }
+        accumulatedNanos = partialNanos;
 
         // Old ticks are dropped, recent ones are played, and the position still matches the
         // wall clock afterwards.
@@ -163,7 +197,11 @@ public final class PlaybackCursor {
         if (song == null) {
             return 0;
         }
-        float ticksPerSecond = Math.max(MIN_TICKS_PER_SECOND, song.ticksPerSecond() * speed);
+        return tickPeriodNanos(tick + 1);
+    }
+
+    private long tickPeriodNanos(int songTick) {
+        double ticksPerSecond = Math.max(MIN_TICKS_PER_SECOND, song.ticksPerSecondAt(songTick) * (double) speed);
         return (long) (NANOS_PER_SECOND / ticksPerSecond);
     }
 }

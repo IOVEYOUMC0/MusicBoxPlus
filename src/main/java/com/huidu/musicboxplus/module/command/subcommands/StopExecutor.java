@@ -55,6 +55,7 @@ public class StopExecutor implements SubCommand {
             if (player.stop()) {
                 return;
             }
+            wrapper.invalidatePendingPlayRequests();
             player.destroy(DestroyReason.MANUAL_STOP);
             if (sender.equals(target)) {
                 MessageUtils.send(sender, Lang.MUSIC_STOPPED);
@@ -65,8 +66,10 @@ public class StopExecutor implements SubCommand {
             return;
         }
 
-        boolean found = false;
+        // A play request may still be waiting on the configured delay or cold song compilation.
+        boolean found = wrapper.invalidatePendingPlayRequests();
         for (AbstractBlockPlayer blockPlayer : AbstractBlockPlayer.getAll()) {
+            if (found) break;
             if (blockPlayer.isDestroyed()) continue;
             if (blockPlayer.getPlayers().contains(target.getUniqueId())) {
                 // Unsubscribe this listener only: getPlayers() is the in-range set, not an

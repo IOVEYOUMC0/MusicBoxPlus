@@ -105,7 +105,7 @@ class PlaybackClockRestartTest {
         }
 
         @Override
-        public void playTicks(int firstTick, int count) {
+        public void playTicks(long playbackVersion, int firstTick, int count) {
             callsPerThread.computeIfAbsent(Thread.currentThread(), t -> new AtomicInteger()).incrementAndGet();
             entered.countDown();
             try {
@@ -116,7 +116,7 @@ class PlaybackClockRestartTest {
         }
 
         @Override
-        public void songFinished() {
+        public void songFinished(long playbackVersion) {
         }
 
         @Override

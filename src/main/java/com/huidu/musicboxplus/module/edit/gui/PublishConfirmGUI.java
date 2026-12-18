@@ -6,6 +6,7 @@ import com.huidu.musicboxplus.module.gui.minecraft.MenuClick;
 import com.huidu.musicboxplus.MusicBox;
 import com.huidu.musicboxplus.common.config.GUIConfigManager;
 import com.huidu.musicboxplus.common.lang.Lang;
+import com.huidu.musicboxplus.common.utils.EconomyUtils;
 import com.huidu.musicboxplus.common.utils.ItemUtils;
 import com.huidu.musicboxplus.common.utils.MessageUtils;
 import com.huidu.musicboxplus.common.utils.MiniMessageUtils;
@@ -73,11 +74,11 @@ public class PublishConfirmGUI implements Menu {
             double minPrice = MusicBox.getInstance().getConfigObject().getPublishConfig().getMinPrice();
             double maxPrice = MusicBox.getInstance().getConfigObject().getPublishConfig().getMaxPrice();
             for (String line : priceConfig.getLore()) {
-                lore.add(line.replace("{price}", String.format("%.0f", currentPrice))
-                        .replace("{minPrice}", String.format("%.0f", minPrice))
-                        .replace("{maxPrice}", String.format("%.0f", maxPrice)));
+                lore.add(line.replace("{price}", EconomyUtils.formatAmount(currentPrice))
+                        .replace("{minPrice}", EconomyUtils.formatAmount(minPrice))
+                        .replace("{maxPrice}", EconomyUtils.formatAmount(maxPrice)));
             }
-            String name = priceConfig.getName().replace("{price}", String.format("%.0f", currentPrice));
+            String name = priceConfig.getName().replace("{price}", EconomyUtils.formatAmount(currentPrice));
             ItemStack priceItem = ItemUtils.createStack(priceConfig.getMaterial(), name, lore, priceConfig.getCustomModelData(), priceConfig.getItemModel(), priceConfig.getCraftEngineItem());
             inventory.setItem(priceSlot, priceItem);
         }
@@ -103,8 +104,8 @@ public class PublishConfirmGUI implements Menu {
             List<String> lore = new ArrayList<>();
             for (String line : taxConfig.getLore()) {
                 lore.add(line.replace("{taxRate}", String.format("%.0f", taxRate * 100))
-                        .replace("{price}", String.format("%.0f", currentPrice))
-                        .replace("{revenue}", String.format("%.0f", authorRevenue)));
+                        .replace("{price}", EconomyUtils.formatAmount(currentPrice))
+                        .replace("{revenue}", EconomyUtils.formatAmount(authorRevenue)));
             }
             ItemStack taxInfoItem = ItemUtils.createStack(taxConfig.getMaterial(), taxConfig.getName(), lore, taxConfig.getCustomModelData(), taxConfig.getItemModel(), taxConfig.getCraftEngineItem());
             inventory.setItem(taxSlot, taxInfoItem);
@@ -212,8 +213,8 @@ public class PublishConfirmGUI implements Menu {
                 break;
             case PRICE_OUT_OF_RANGE:
                 MessageUtils.send(player, Lang.PUBLISH_PRICE_OUT_OF_RANGE_MSG.toString(
-                        "{min}", String.format("%.0f", MusicBox.getInstance().getConfigObject().getPublishConfig().getMinPrice()),
-                        "{max}", String.format("%.0f", MusicBox.getInstance().getConfigObject().getPublishConfig().getMaxPrice())
+                        "{min}", EconomyUtils.formatAmount(MusicBox.getInstance().getConfigObject().getPublishConfig().getMinPrice()),
+                        "{max}", EconomyUtils.formatAmount(MusicBox.getInstance().getConfigObject().getPublishConfig().getMaxPrice())
                 ));
                 break;
             default:

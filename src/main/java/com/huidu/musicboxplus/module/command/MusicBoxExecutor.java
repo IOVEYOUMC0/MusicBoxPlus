@@ -85,6 +85,7 @@ implements TabExecutor {
         }
         if (plugin.isPlaybackModuleEnabled()) {
             subs.put("play", new PlayExecutor());
+            subs.put("queue", new QueueExecutor());
             subs.put("stop", new StopExecutor());
             subs.put("volume", new VolumeExecutor());
             subs.put("silent", new SilentExecutor());

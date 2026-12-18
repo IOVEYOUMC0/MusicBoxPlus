@@ -7,6 +7,8 @@ import com.huidu.musicboxplus.common.utils.EconomyUtils;
 import com.huidu.musicboxplus.common.utils.LogLocale;
 import com.huidu.musicboxplus.common.utils.MessageUtils;
 import com.huidu.musicboxplus.module.edit.PlayerMusic;
+import com.huidu.musicboxplus.module.edit.publish.PurchaseJournal.Phase;
+import com.huidu.musicboxplus.module.edit.publish.PurchaseJournal.Transaction;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -26,6 +28,7 @@ public class PublishedMusicManager {
     private static final Object LOCK = new Object();
     private File publishedFolder;
     private final File revenueFile;
+    private final PurchaseJournal purchaseJournal;
     private final Map<UUID, PublishedMusic> publishedMusicCache = new ConcurrentHashMap<>();
     private final Map<UUID, List<PublishedMusic>> authorMusicCache = new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, Double> pendingRevenue = new ConcurrentHashMap<>();
@@ -47,15 +50,17 @@ public class PublishedMusicManager {
     }
 
     private PublishedMusicManager() {
-        this.publishedFolder = resolvePublishedFolder();
+        this.publishedFolder = resolvePublishedFolder(MusicBox.getInstance());
         ensurePublishedFolder();
         this.revenueFile = new File(MusicBox.getInstance().getDataFolder(), "pending_revenue.yml");
+        this.purchaseJournal = new PurchaseJournal(MusicBox.getInstance().getDataFolder().toPath()
+                .resolve(PurchaseJournal.DIRECTORY));
         loadAllPublishedMusic();
         loadPendingRevenue();
     }
 
-    private File resolvePublishedFolder() {
-        MusicBoxConfig config = MusicBox.getInstance().getConfigObject();
+    public static File resolvePublishedFolder(MusicBox plugin) {
+        MusicBoxConfig config = plugin.getConfigObject();
         String folderName = config != null && config.getStorage() != null
                 ? config.getStorage().getPublishedMusicFolder()
                 : "PublishedMusic";
@@ -66,7 +71,7 @@ public class PublishedMusicManager {
         if (folder.isAbsolute()) {
             return folder;
         }
-        return new File(MusicBox.getInstance().getDataFolder(), folderName.trim());
+        return new File(plugin.getDataFolder(), folderName.trim());
     }
 
     private void ensurePublishedFolder() {
@@ -131,11 +136,12 @@ public class PublishedMusicManager {
                     "Failed to save pending revenue data",
                     "保存待领取收入数据失败"), e);
             tmp.delete();
+            throw new java.io.UncheckedIOException(e);
         }
     }
 
     public void loadAllPublishedMusic() {
-        this.publishedFolder = resolvePublishedFolder();
+        this.publishedFolder = resolvePublishedFolder(MusicBox.getInstance());
         ensurePublishedFolder();
         publishedMusicCache.clear();
         authorMusicCache.clear();
@@ -202,7 +208,7 @@ public class PublishedMusicManager {
             return PublishResult.FAILED;
         }
 
-        if (price < 0) {
+        if (!Double.isFinite(price) || price < 0) {
             return PublishResult.INVALID_PRICE;
         }
 
@@ -270,6 +276,7 @@ public class PublishedMusicManager {
         if (!published.getAuthorUUID().equals(requesterUUID)) {
             return false;
         }
+
 
         published.setAvailable(false);
         savePublishedMusic(published);
@@ -339,7 +346,7 @@ public class PublishedMusicManager {
         double minPrice = MusicBox.getInstance().getConfigObject().getPublishConfig().getMinPrice();
         double maxPrice = MusicBox.getInstance().getConfigObject().getPublishConfig().getMaxPrice();
 
-        if (newPrice < minPrice || newPrice > maxPrice) {
+        if (!Double.isFinite(newPrice) || newPrice < 0 || newPrice < minPrice || newPrice > maxPrice) {
             return false;
         }
 
@@ -349,32 +356,121 @@ public class PublishedMusicManager {
         return true;
     }
 
-    // price is the amount captured when the buyer confirmed the purchase. Using it here and in
-    // recordSuccessfulPurchase means a price change by the author mid-purchase can never split
-    // the withdrawal and the revenue accounting onto two different amounts.
-    public PurchaseResult purchaseMusic(UUID publishedId, Player buyer, double price) {
+    public record PurchaseAttempt(PurchaseResult result, Transaction transaction) {
+        private PurchaseAttempt(PurchaseResult result) {
+            this(result, null);
+        }
+    }
+
+    public PurchaseAttempt purchaseMusic(UUID publishedId, Player buyer, double price) {
         PublishedMusic published = publishedMusicCache.get(publishedId);
         if (published == null) {
-            return PurchaseResult.NOT_FOUND;
+            return new PurchaseAttempt(PurchaseResult.NOT_FOUND);
         }
-
         if (!published.isAvailable()) {
-            return PurchaseResult.NOT_AVAILABLE;
+            return new PurchaseAttempt(PurchaseResult.NOT_AVAILABLE);
         }
-
         if (published.getAuthorUUID().equals(buyer.getUniqueId())) {
-            return canClaimOwnMusic(published, buyer) ? PurchaseResult.AUTHOR_CLAIM : PurchaseResult.OWN_MUSIC;
+            return new PurchaseAttempt(canClaimOwnMusic(published, buyer)
+                    ? PurchaseResult.AUTHOR_CLAIM : PurchaseResult.OWN_MUSIC);
         }
-
+        if (!Double.isFinite(price) || price < 0) {
+            return new PurchaseAttempt(PurchaseResult.PAYMENT_FAILED);
+        }
+        if (price != published.getPrice()) {
+            return new PurchaseAttempt(PurchaseResult.PAYMENT_FAILED);
+        }
         if (EconomyUtils.cannotBuy(buyer, price)) {
-            return PurchaseResult.NO_MONEY;
+            return new PurchaseAttempt(PurchaseResult.NO_MONEY);
         }
 
-        if (!EconomyUtils.buyNoMessage(buyer, price)) {
-            return PurchaseResult.PAYMENT_FAILED;
+        double amount = EconomyUtils.isDisabled() ? 0 : price;
+        double tax = MusicBox.getInstance().getConfigObject().getPublishConfig().getTaxRate();
+        double revenue = amount * (1 - tax);
+        if (!Double.isFinite(revenue) || revenue < 0 || revenue > amount) {
+            return new PurchaseAttempt(PurchaseResult.PAYMENT_FAILED);
+        }
+        Transaction transaction = new Transaction(UUID.randomUUID(), publishedId, buyer.getUniqueId(),
+                published.getAuthorUUID(), amount, revenue, null, Phase.DEBIT_PENDING);
+        if (!writePurchase(transaction)) {
+            return new PurchaseAttempt(PurchaseResult.PAYMENT_FAILED);
+        }
+        try {
+            if (amount > 0 && !EconomyUtils.withdrawRequired(buyer, amount)) {
+                writePurchase(transaction.withPhase(Phase.DECLINED));
+                return new PurchaseAttempt(PurchaseResult.PAYMENT_FAILED);
+            }
+        } catch (RuntimeException failure) {
+            logPurchaseFailure(transaction, failure);
+            return new PurchaseAttempt(PurchaseResult.PAYMENT_FAILED, transaction);
         }
 
-        return PurchaseResult.SUCCESS;
+        Transaction paid = transaction.withPhase(Phase.PAID);
+        return writePurchase(paid) ? new PurchaseAttempt(PurchaseResult.SUCCESS, paid)
+                : new PurchaseAttempt(PurchaseResult.PAYMENT_FAILED, transaction);
+    }
+
+    public boolean writePurchase(Transaction transaction) {
+        try {
+            purchaseJournal.write(transaction);
+            return true;
+        } catch (IOException | RuntimeException failure) {
+            logPurchaseFailure(transaction, failure);
+            return false;
+        }
+    }
+
+    public Transaction getPurchase(UUID id) throws IOException {
+        return purchaseJournal.read(id);
+    }
+
+    public synchronized void deferRefund(Transaction transaction) {
+        try {
+            Transaction current = getPurchase(transaction.id());
+            if (current.phase() == Phase.PAID && writePurchase(current.withPhase(Phase.REFUND_DUE))) {
+                MusicBox.getInstance().getLogger().warning("Purchase " + transaction.id()
+                        + " needs a refund after an unsuccessful delivery.");
+            }
+        } catch (IOException failure) {
+            logPurchaseFailure(transaction, failure);
+        }
+    }
+
+    public synchronized boolean refundPurchase(Transaction transaction, Player player) {
+        if (!transaction.buyer().equals(player.getUniqueId())) {
+            return false;
+        }
+        Transaction current;
+        try {
+            current = getPurchase(transaction.id());
+        } catch (IOException failure) {
+            logPurchaseFailure(transaction, failure);
+            return false;
+        }
+        if (current.phase() != transaction.phase()
+                || (current.phase() != Phase.PAID && current.phase() != Phase.REFUND_DUE)) {
+            return false;
+        }
+        if (current.amount() == 0) {
+            return writePurchase(current.withPhase(Phase.REFUNDED));
+        }
+        if (!writePurchase(current.withPhase(Phase.REFUND_PENDING))) {
+            return false;
+        }
+        try {
+            boolean refunded = EconomyUtils.depositPlayer(player, current.amount());
+            boolean saved = writePurchase(current.withPhase(refunded ? Phase.REFUNDED : Phase.REFUND_DUE));
+            return refunded && saved;
+        } catch (RuntimeException failure) {
+            logPurchaseFailure(current, failure);
+            return false;
+        }
+    }
+
+    private void logPurchaseFailure(Transaction transaction, Throwable failure) {
+        MusicBox.getInstance().getLogger().log(Level.SEVERE,
+                "Purchase " + transaction.id() + " requires review. Buyer=" + transaction.buyer()
+                        + ", amount=" + transaction.amount() + ", phase=" + transaction.phase(), failure);
     }
 
     public boolean recordAuthorClaim(UUID publishedId, Player buyer) {
@@ -389,7 +485,10 @@ public class PublishedMusicManager {
             return false;
         }
         published.addAuthorClaim(buyer.getUniqueId());
-        savePublishedMusicSync(published);
+        if (!savePublishedMusicSync(published)) {
+            published.removeAuthorClaim(buyer.getUniqueId());
+            return false;
+        }
         return true;
     }
 
@@ -413,86 +512,77 @@ public class PublishedMusicManager {
         return !publishConfig.isAuthorClaimOwnMusicOnce() || !published.hasAuthorClaim(buyer.getUniqueId());
     }
 
-    // paidPrice matches what purchaseMusic withdrew; accounting must use the same amount so a
-    // concurrent price change by the author cannot skew the author's revenue vs the sale.
-    public boolean recordSuccessfulPurchase(UUID publishedId, Player buyer, double paidPrice) {
+    /** Records proceeds after the purchased copy has been saved and handed to the player. */
+    public synchronized boolean recordSuccessfulPurchase(Transaction transaction) {
         try {
-            PublishedMusic published = publishedMusicCache.get(publishedId);
-            if (published == null || buyer == null) {
+            if (getPurchase(transaction.id()).phase() != Phase.DELIVERED) {
                 return false;
             }
+        } catch (IOException failure) {
+            logPurchaseFailure(transaction, failure);
+            return false;
+        }
+        Transaction delivered = transaction.withPhase(Phase.ACCOUNTING_PENDING);
+        if (!writePurchase(delivered)) {
+            return false;
+        }
 
-            if (!published.isAvailable()) {
+        UUID author = delivered.author();
+        if (delivered.authorRevenue() > 0) {
+            Double previous = pendingRevenue.get(author);
+            pendingRevenue.merge(author, delivered.authorRevenue(), Double::sum);
+            try {
+                savePendingRevenue();
+            } catch (java.io.UncheckedIOException failure) {
+                if (previous == null) {
+                    pendingRevenue.remove(author);
+                } else {
+                    pendingRevenue.put(author, previous);
+                }
+                logPurchaseFailure(delivered, failure);
                 return false;
             }
+        }
 
-            if (published.getAuthorUUID().equals(buyer.getUniqueId())) {
-                return false;
-            }
-
-            double taxRate = MusicBox.getInstance().getConfigObject().getPublishConfig().getTaxRate();
-            double authorRevenue = paidPrice * (1 - taxRate);
+        if (!writePurchase(delivered.withPhase(Phase.REVENUE_RECORDED))) {
+            return false;
+        }
+        PublishedMusic published = publishedMusicCache.get(delivered.listing());
+        if (published != null) {
             published.addSale();
-            published.addRevenue(authorRevenue);
-            // In-memory state is updated synchronously so the caller's rollback checks see it, but
-            // the files go out async: this runs on the buyer's region thread and one of the two
-            // writes serialises every note of the song.
-            addPendingRevenue(published.getAuthorUUID(), authorRevenue);
-            savePublishedMusic(published);
+            published.addRevenue(delivered.authorRevenue());
+            if (!savePublishedMusicSync(published)) {
+                return false;
+            }
+        }
+        return writePurchase(delivered.withPhase(Phase.COMPLETE));
+    }
+
+    private synchronized boolean savePublishedMusicSync(PublishedMusic published) {
+        invalidateAvailableCache();
+        if (publishedMusicCache.get(published.getUniqueId()) != published) {
+            return false;
+        }
+        java.nio.file.Path target = getPublishedMusicFile(published).toPath();
+        try {
+            Files.createDirectories(target.getParent());
+            java.nio.file.Path temp = Files.createTempFile(target.getParent(), "listing-", ".tmp");
+            try {
+                published.toConfig().save(temp.toFile());
+                Files.move(temp, target, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                        java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
             return true;
-        } catch (Exception e) {
-            MusicBox.getInstance().getLogger().warning(LogLocale.text(MusicBox.getInstance(),
-                    "Failed to record the published music purchase: " + e.getMessage(),
-                    "记录发布音乐购买失败: " + e.getMessage()));
-            rollbackRecordedPurchase(publishedId, paidPrice);
+        } catch (IOException e) {
+            MusicBox.getInstance().getLogger().log(Level.SEVERE,
+                    "Failed to save published music: " + published.getName(), e);
             return false;
         }
     }
 
-    public void rollbackRecordedPurchase(UUID publishedId, double paidPrice) {
-        PublishedMusic published = publishedMusicCache.get(publishedId);
-        if (published == null) {
-            return;
-        }
-
-        double taxRate = MusicBox.getInstance().getConfigObject().getPublishConfig().getTaxRate();
-        double authorRevenue = paidPrice * (1 - taxRate);
-        published.rollbackSale(authorRevenue);
-        pendingRevenue.computeIfPresent(published.getAuthorUUID(), (uuid, amount) -> Math.max(0, amount - authorRevenue));
-        savePublishedMusicSync(published);
-        savePendingRevenue();
-    }
-
-    private void savePublishedMusicSync(PublishedMusic published) {
-        invalidateAvailableCache();
-        try {
-            synchronized (this) {
-                if (!publishedMusicCache.containsKey(published.getUniqueId())) {
-                    return;
-                }
-                File authorFolder = getAuthorFolder(published.getAuthorUUID());
-                if (!authorFolder.exists()) {
-                    authorFolder.mkdirs();
-                }
-                File musicFile = getPublishedMusicFile(published);
-                YamlConfiguration config = published.toConfig();
-                config.save(musicFile);
-            }
-        } catch (IOException e) {
-            MusicBox.getInstance().getLogger().log(Level.SEVERE,
-                    LogLocale.text(MusicBox.getInstance(),
-                            "Failed to save published music: " + published.getName(),
-                            "保存发布音乐失败: " + published.getName()), e);
-        }
-    }
-
-    // Merges in memory now, writes the file off-thread: callers run on a region thread.
-    private void addPendingRevenue(UUID authorUUID, double amount) {
-        pendingRevenue.merge(authorUUID, amount, Double::sum);
-        com.huidu.musicboxplus.common.utils.AsyncTaskManager.runAsync(this::savePendingRevenue);
-    }
-
-    public double claimRevenue(Player player) {
+    public synchronized double claimRevenue(Player player) {
         UUID playerUUID = player.getUniqueId();
         RevenueClaim.Result result = revenueClaim.claim(playerUUID,
                 amount -> EconomyUtils.depositPlayer(player, amount), this::savePendingRevenue);
@@ -623,27 +713,7 @@ public class PublishedMusicManager {
 
     private void savePublishedMusic(PublishedMusic published) {
         invalidateAvailableCache();
-        com.huidu.musicboxplus.common.utils.AsyncTaskManager.runAsync(() -> {
-            try {
-                synchronized (this) {
-                    if (!publishedMusicCache.containsKey(published.getUniqueId())) {
-                        return;
-                    }
-                    File authorFolder = getAuthorFolder(published.getAuthorUUID());
-                    if (!authorFolder.exists()) {
-                        authorFolder.mkdirs();
-                    }
-                    File musicFile = getPublishedMusicFile(published);
-                    YamlConfiguration config = published.toConfig();
-                    config.save(musicFile);
-                }
-            } catch (IOException e) {
-                MusicBox.getInstance().getLogger().log(Level.SEVERE,
-                        LogLocale.text(MusicBox.getInstance(),
-                                "Failed to save published music: " + published.getName(),
-                                "保存发布音乐失败: " + published.getName()), e);
-            }
-        });
+        com.huidu.musicboxplus.common.utils.AsyncTaskManager.runAsync(() -> savePublishedMusicSync(published));
     }
 
     public boolean deletePublishedMusic(UUID publishedId, UUID requesterUUID) {
@@ -712,7 +782,11 @@ public class PublishedMusicManager {
     }
 
     public void shutdown() {
-        savePendingRevenue();
+        try {
+            savePendingRevenue();
+        } catch (java.io.UncheckedIOException ignored) {
+            // The persistence method already logged the failure.
+        }
         publishedMusicCache.clear();
         authorMusicCache.clear();
         pendingRevenue.clear();

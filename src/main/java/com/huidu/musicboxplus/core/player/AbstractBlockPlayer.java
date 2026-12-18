@@ -276,7 +276,7 @@ implements PositionPlayer {
         this.musicBoxModel.setPlaybackSpeedMultiplier(speedMultiplier);
         // The speed must be pushed into the playback cursor, or the GUI shows the new speed while
         // playback keeps running at the old one.
-        this.setPlaybackSpeed(speedMultiplier);
+        this.setPlaybackSpeed(this.musicBoxModel.getPlaybackSpeedMultiplier());
         this.musicBoxModel.setOwnerPlayer(this);
         this.rangePlayerModel = new RangePlayerModel(this.musicBoxModel);
         int autoDestroySeconds = MusicBox.getInstance().getConfigObject().getAutoDestroy();
@@ -493,7 +493,7 @@ implements PositionPlayer {
     public void setStoredPlaybackSpeedMultiplier(float playbackSpeedMultiplier) {
         this.musicBoxModel.setPlaybackSpeedMultiplier(playbackSpeedMultiplier);
         // Push it into the cursor so the speed change takes effect immediately.
-        this.setPlaybackSpeed(playbackSpeedMultiplier);
+        this.setPlaybackSpeed(this.musicBoxModel.getPlaybackSpeedMultiplier());
     }
 
     @Override

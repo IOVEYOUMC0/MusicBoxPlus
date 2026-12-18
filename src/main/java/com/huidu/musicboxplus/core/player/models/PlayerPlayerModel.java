@@ -9,6 +9,8 @@ public class PlayerPlayerModel {
     public PlayerPlayerModel(PlayerWrapper wrapper, MusicBoxSongPlayerModel model) {
         this.wrapper = wrapper;
         this.model = model;
+        model.setPersonalOwner(wrapper);
+        model.setPlaybackSpeedMultiplier(wrapper.getPlaybackSpeedMultiplier());
         if (!wrapper.isSeamlessPlayerSwap()) {
             wrapper.setBarProgress(0.0);
         }
@@ -20,11 +22,12 @@ public class PlayerPlayerModel {
         model.addPlayer(wrapper.getPlayer());
     }
 
-    public void nextTick(int all, int current) {
+    public void nextTick(int current) {
         ++this.lastProgressUpdate;
         if (this.lastProgressUpdate >= 20) {
             this.lastProgressUpdate = 0;
-            double progress = all > 0 ? Math.min(1.0, (double)current / (double)all) : 0.0;
+            var song = model.getMusicBoxSong();
+            double progress = song == null ? 0.0 : song.timing().progressAt(current);
             this.wrapper.setBarProgress(progress);
         }
     }

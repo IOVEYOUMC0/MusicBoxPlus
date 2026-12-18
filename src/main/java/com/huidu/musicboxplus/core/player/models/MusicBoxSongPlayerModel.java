@@ -45,6 +45,7 @@ public class MusicBoxSongPlayerModel implements MusicBoxSongPlayer, com.huidu.mu
     // Written by GUI clicks on the main thread, read by the song-end callback on the region
     // thread -> volatile so the end-of-song decision never sees a stale list or loop mode.
     private volatile IPlayList playList;
+    private com.huidu.musicboxplus.core.playback.PlayerWrapper personalOwner;
     private final PositionPlayer positionPlayer;
     private volatile boolean destroyed = false;
     private volatile LoopMode loopMode = LoopMode.OFF;
@@ -171,7 +172,7 @@ public class MusicBoxSongPlayerModel implements MusicBoxSongPlayer, com.huidu.mu
     }
 
     public void onSongEnd() {
-        if (destroyed) {
+        if (destroyed || handoverPending) {
             return;
         }
 
@@ -250,10 +251,26 @@ public class MusicBoxSongPlayerModel implements MusicBoxSongPlayer, com.huidu.mu
             } finally {
                 handoverPending = false;
             }
-        });
+        }, () -> dispatchHandover(() -> {
+            handoverPending = false;
+            nextCreated = false;
+            if (!destroyed) destroy();
+        }));
+    }
+
+    void setPersonalOwner(com.huidu.musicboxplus.core.playback.PlayerWrapper wrapper) {
+        personalOwner = wrapper;
     }
 
     private void dispatchHandover(Runnable run) {
+        if (personalOwner != null) {
+            Player player = personalOwner.getPlayer();
+            if (player != null) {
+                com.huidu.musicboxplus.common.utils.scheduler.Scheduler.entity(player, run);
+            }
+            return;
+        }
+
         Location location = null;
         try {
             location = this.positionPlayer != null ? this.positionPlayer.getLocation() : null;

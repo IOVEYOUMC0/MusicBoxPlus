@@ -6,6 +6,7 @@ import com.huidu.musicboxplus.module.gui.minecraft.MenuClick;
 import com.huidu.musicboxplus.MusicBox;
 import com.huidu.musicboxplus.common.config.GUIConfigManager;
 import com.huidu.musicboxplus.common.lang.Lang;
+import com.huidu.musicboxplus.common.utils.EconomyUtils;
 import com.huidu.musicboxplus.common.utils.ItemUtils;
 import com.huidu.musicboxplus.common.utils.MessageUtils;
 import com.huidu.musicboxplus.common.utils.MiniMessageUtils;
@@ -94,8 +95,8 @@ public class PlayerMusicShopGUI implements Menu {
                         .replace("{notes}", String.valueOf(music.getNoteCount()))
                         .replace("{bpm}", String.valueOf(music.getBpm()))
                         .replace("{description}", descLine)
-                        .replace("{price}", String.format("%.0f", displayPrice))
-                        .replace("{originalPrice}", String.format("%.0f", music.getPrice()))
+                        .replace("{price}", EconomyUtils.formatAmount(displayPrice))
+                        .replace("{originalPrice}", EconomyUtils.formatAmount(music.getPrice()))
                         .replace("{sales}", String.valueOf(music.getSalesCount()))
                         .replace("{action}", action));
             }

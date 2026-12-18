@@ -178,13 +178,20 @@ extends PlaceholderExpansion {
         if (player == null) {
             return "0:00";
         }
-        return this.formatTime(player.getTick(), ticksPerSecond(player.getMusicBoxSong()));
+        if (player.getMusicBoxSong() instanceof com.huidu.musicboxplus.core.song.MusicBoxSong song) {
+            return com.huidu.musicboxplus.common.utils.StringUtils.toHumanTime(
+                    (int) song.timing().secondsAt(player.getTick()));
+        }
+        return "0:00";
     }
 
     private String getSongProgressPercent(PlayerWrapper wrapper) {
         PlayerSongPlayer player = wrapper.getActivePlayer();
         if (player == null || player.getMusicBoxSong() == null) {
             return "0";
+        }
+        if (player.getMusicBoxSong() instanceof com.huidu.musicboxplus.core.song.MusicBoxSong song) {
+            return String.valueOf((int) (100 * song.timing().progressAt(player.getTick())));
         }
         int length = player.getMusicBoxSong().getLength();
         if (length <= 0) {
@@ -246,19 +253,5 @@ extends PlaceholderExpansion {
     private String getRecentSong(PlayerWrapper wrapper) {
         MusicBoxSong recent = wrapper.getRecentSong();
         return recent != null ? recent.getName() : Lang.PLACEHOLDER_NO_SONG.toString();
-    }
-
-    // A song's tempo is its own; 10 t/s is the NBS default and 20 is not a safe stand-in.
-    private static float ticksPerSecond(com.huidu.musicboxplus.api.song.MusicBoxSong song) {
-        return song instanceof com.huidu.musicboxplus.core.song.MusicBoxSong core ? core.getSpeed() : 0F;
-    }
-
-    // ticksPerSecond, not 20: these are SONG ticks, and dividing by 20 reported every progress
-    // reading at the wrong scale.
-    private String formatTime(int ticks, float ticksPerSecond) {
-        int totalSeconds = ticksPerSecond <= 0 ? 0 : (int) (ticks / ticksPerSecond);
-        int minutes = totalSeconds / 60;
-        int seconds = totalSeconds % 60;
-        return String.format("%d:%02d", minutes, seconds);
     }
 }

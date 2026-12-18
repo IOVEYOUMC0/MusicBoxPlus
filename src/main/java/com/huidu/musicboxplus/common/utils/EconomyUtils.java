@@ -8,6 +8,8 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.RegisteredServiceProvider;
 
+import java.math.BigDecimal;
+
 // Vault marks its own Economy/EconomyResponse API deprecated, but Vault is still the economy
 // standard every provider implements, so the suppression stays with the integration.
 @SuppressWarnings("deprecation")
@@ -84,6 +86,15 @@ public final class EconomyUtils {
         return EconomyGate.price(mode, MusicBox.getInstance().getConfigObject().getEconomy().getPrice());
     }
 
+    // Keep the agreed Vault amount intact, including currencies with more than two decimals.
+    public static String formatAmount(double amount) {
+        if (!Double.isFinite(amount)) {
+            return Double.toString(amount);
+        }
+        BigDecimal value = BigDecimal.valueOf(amount).stripTrailingZeros();
+        return value.setScale(Math.max(2, value.scale())).toPlainString();
+    }
+
     public static double getBalance(Player player) {
         ensureInitialized();
         if (eco == null) {
@@ -116,7 +127,16 @@ public final class EconomyUtils {
                     "Economy is enabled but no Vault provider is available; purchase refused");
             return false;
         }
-        EconomyResponse response = eco.withdrawPlayer(player, price);
+        return withdrawRequired(player, price);
+    }
+
+    /** Withdraws an agreed paid amount, even if the economy mode changes during checkout. */
+    public static boolean withdrawRequired(Player player, double price) {
+        Economy provider = eco;
+        if (provider == null || mode() != EconomyGate.Mode.ACTIVE) {
+            return false;
+        }
+        EconomyResponse response = provider.withdrawPlayer(player, price);
         if (!response.transactionSuccess()) {
             MusicBox.getInstance().getLogger().warning(LogLocale.text(MusicBox.getInstance(),
                     "Failed to withdraw " + price + " from player " + player.getName() + ": " + response.errorMessage,
@@ -159,7 +179,11 @@ public final class EconomyUtils {
         if (mode != EconomyGate.Mode.ACTIVE) {
             return false;
         }
-        EconomyResponse response = eco.depositPlayer(player, amount);
+        Economy provider = eco;
+        if (provider == null) {
+            return false;
+        }
+        EconomyResponse response = provider.depositPlayer(player, amount);
         if (!response.transactionSuccess()) {
             MusicBox.getInstance().getLogger().warning(LogLocale.text(MusicBox.getInstance(),
                     "Failed to deposit " + amount + " to player " + player.getName() + ": " + response.errorMessage,

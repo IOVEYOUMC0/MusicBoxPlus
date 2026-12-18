@@ -329,7 +329,7 @@ public class EditExecutor implements SubCommand {
                             "{notes}", String.valueOf(result.music().getNoteCount()),
                             "{bpm}", String.valueOf(result.music().getBpm()),
                             "{subdivision}", String.valueOf(result.music().getBeatSubdivision()));
-                    sendImportWarnings(player, result);
+                    result.sendWarnings(player);
                     MusicEditListener.enterEditMode(player, result.music());
                 });
             } catch (Exception e) {
@@ -377,22 +377,6 @@ public class EditExecutor implements SubCommand {
             MessageUtils.send(player, Lang.IMPORT_FILE_LOCATION_HINT, "{path}", MusicBox.getInstance().getDataFolder().getPath());
         } else {
             MessageUtils.send(player, Lang.IMPORT_FAILED, "{error}", message);
-        }
-    }
-
-    private void sendImportWarnings(Player player, ImportResult result) {
-        if (result.warnings() == null || result.warnings().isEmpty()) {
-            return;
-        }
-        boolean pitchClampWarned = false;
-        for (String warning : result.warnings()) {
-            if ("tempo_changes_collapsed".equals(warning)) {
-                MessageUtils.send(player, Lang.IMPORT_WARNING_TEMPO_CHANGES);
-            } else if (!pitchClampWarned
-                    && ("pitch_clamped_low".equals(warning) || "pitch_clamped_high".equals(warning))) {
-                MessageUtils.send(player, Lang.IMPORT_WARNING_PITCH_CLAMPED);
-                pitchClampWarned = true;
-            }
         }
     }
 

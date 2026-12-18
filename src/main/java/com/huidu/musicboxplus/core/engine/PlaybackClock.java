@@ -29,10 +29,10 @@ public final class PlaybackClock {
         PlaybackCursor cursor();
 
         // count consecutive ticks starting at firstTick have come due.
-        void playTicks(int firstTick, int count);
+        void playTicks(long playbackVersion, int firstTick, int count);
 
         // The cursor reached the end of its song.
-        void songFinished();
+        void songFinished(long playbackVersion);
 
         // False once the target is gone; the clock drops it without further callbacks.
         boolean alive();
@@ -147,23 +147,25 @@ public final class PlaybackClock {
             int count;
             int firstTick = -1;
             boolean finished;
+            long playbackVersion;
             long next;
             synchronized (cursor) {
                 count = cursor.advance(elapsed);
                 if (count > 0) {
                     firstTick = cursor.firstEmittedTick();
                 }
-                finished = cursor.finished();
+                finished = cursor.isPlaying() && cursor.finished();
+                playbackVersion = cursor.playbackVersion();
                 next = cursor.nanosUntilNextTick();
             }
             if (next < sleep) {
                 sleep = next;
             }
             if (count > 0) {
-                entry.target.playTicks(firstTick, count);
+                entry.target.playTicks(playbackVersion, firstTick, count);
             }
             if (finished) {
-                entry.target.songFinished();
+                entry.target.songFinished(playbackVersion);
             }
         }
 

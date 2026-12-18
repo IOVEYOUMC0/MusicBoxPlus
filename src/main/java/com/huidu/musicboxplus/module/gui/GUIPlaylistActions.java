@@ -5,7 +5,6 @@ import com.huidu.musicboxplus.core.db.model.PlayerPlayListModel;
 import com.huidu.musicboxplus.common.lang.Lang;
 import com.huidu.musicboxplus.common.utils.MessageUtils;
 import com.huidu.musicboxplus.core.playback.PlayerWrapper;
-import com.huidu.musicboxplus.core.player.playlist.ListPlaylist;
 import com.huidu.musicboxplus.core.song.MusicBoxSong;
 import com.huidu.musicboxplus.core.song.MusicBoxSongManager;
 import com.huidu.musicboxplus.core.song.songContainers.types.FullSongContainer;
@@ -23,7 +22,7 @@ final class GUIPlaylistActions {
 
     static void openPlaylistListEditor(PlayerWrapper wrapper) {
         List<String> list = GUIConfigManager.getInstance().getPlaylistItemConfig().getListLore();
-        PlayListListGUI.openAsync(wrapper, model -> new ClickAction(() -> wrapper.play(ListPlaylist.fromContainer(model, false, false)), () -> {
+        PlayListListGUI.openAsync(wrapper, model -> new ClickAction(() -> wrapper.play(model), () -> {
             if (model instanceof PlayerPlayListModel) {
                 openPlaylistEditor(wrapper, (PlayerPlayListModel) model);
             }

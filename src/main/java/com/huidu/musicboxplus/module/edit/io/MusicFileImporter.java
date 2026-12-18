@@ -1,6 +1,10 @@
 package com.huidu.musicboxplus.module.edit.io;
 
 import com.huidu.musicboxplus.MusicBox;
+import com.huidu.musicboxplus.core.nbs.NbsReader;
+import com.huidu.musicboxplus.common.lang.Lang;
+import com.huidu.musicboxplus.common.utils.MessageUtils;
+import org.bukkit.entity.Player;
 import com.huidu.musicboxplus.module.edit.PlayerMusic;
 
 import java.io.File;
@@ -88,7 +92,7 @@ public class MusicFileImporter {
         }
         ImportFormat format = detectFormat(head, file.getName());
         return switch (format) {
-            case NBS -> new ImportResult(NBSImporter.getInstance().importFromFile(file, author, authorUUID), format, java.util.List.of());
+            case NBS -> NBSImporter.getInstance().importSong(NbsReader.read(file.toPath()), author, authorUUID, file.getName());
             case MIDI -> {
                 MidiImporter.ImportResult result = MidiImporter.getInstance().importFromFile(file, author, authorUUID);
                 yield new ImportResult(result.music(), format, result.warnings());
@@ -105,9 +109,7 @@ public class MusicFileImporter {
         }
         ImportFormat format = detectFormat(bytes, fileName);
         return switch (format) {
-            case NBS -> {
-                yield new ImportResult(NBSImporter.getInstance().importFromBytes(bytes, fileName, author, authorUUID), format, java.util.List.of());
-            }
+            case NBS -> NBSImporter.getInstance().importSong(NbsReader.read(bytes), author, authorUUID, fileName);
             case MIDI -> {
                 // The suffix follows the detected format, not the file name: a MIDI file called
                 // "song.nbs" still needs the MIDI temp suffix for the parser's diagnostics.
@@ -197,5 +199,19 @@ public class MusicFileImporter {
     }
 
     public record ImportResult(PlayerMusic music, ImportFormat format, java.util.List<String> warnings) {
+        public void sendWarnings(Player player) {
+            var messages = java.util.EnumSet.noneOf(Lang.class);
+            for (String warning : warnings) {
+                switch (warning) {
+                    case "tempo_changes_collapsed" -> messages.add(Lang.IMPORT_WARNING_TEMPO_CHANGES);
+                    case "pitch_clamped_low", "pitch_clamped_high" -> messages.add(Lang.IMPORT_WARNING_PITCH_CLAMPED);
+                    case "tempo_remapped" -> messages.add(Lang.IMPORT_WARNING_TEMPO_REMAPPED);
+                    case "dynamics_flattened" -> messages.add(Lang.IMPORT_WARNING_DYNAMICS);
+                    case "custom_to_harp" -> messages.add(Lang.IMPORT_WARNING_HARP);
+                    case "notes_quantized" -> messages.add(Lang.IMPORT_WARNING_QUANTIZED);
+                }
+            }
+            messages.forEach(message -> MessageUtils.send(player, message));
+        }
     }
 }

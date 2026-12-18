@@ -181,14 +181,33 @@ public abstract class AbstractBase {
     // transaction. Avoids relying on the FK ON DELETE CASCADE (which needs SQLite's
     // foreign_keys pragma to be on) and guarantees we never leave a music row whose notes
     // were only half-removed.
-    public void deletePlayerMusicWithNotes(String musicId) throws SQLException {
+    public UUID deletePlayerMusicWithNotes(String musicId) throws SQLException {
         try (Connection connection = this.getConnection()) {
             boolean previousAutoCommit = connection.getAutoCommit();
             connection.setAutoCommit(false);
-            try (PreparedStatement notes = this.prepare(connection, "DELETE FROM player_music_notes WHERE music_id = ?", musicId);
-                 PreparedStatement parent = this.prepare(connection, "DELETE FROM player_music WHERE id = ?", musicId)) {
-                notes.executeUpdate();
-                parent.executeUpdate();
+            UUID authorUUID = null;
+            try {
+                try (PreparedStatement lookup = this.prepare(connection,
+                             "SELECT author_uuid FROM player_music WHERE id = ?", musicId);
+                     ResultSet authorRow = lookup.executeQuery()) {
+                    if (authorRow.next()) {
+                        String value = authorRow.getString(1);
+                        if (value != null) {
+                            try {
+                                authorUUID = UUID.fromString(value);
+                            } catch (IllegalArgumentException ignored) {
+                                // A malformed legacy author id must not prevent deleting the song.
+                            }
+                        }
+                    }
+                }
+                try (PreparedStatement notes = this.prepare(connection,
+                             "DELETE FROM player_music_notes WHERE music_id = ?", musicId);
+                     PreparedStatement parent = this.prepare(connection,
+                             "DELETE FROM player_music WHERE id = ?", musicId)) {
+                    notes.executeUpdate();
+                    parent.executeUpdate();
+                }
                 connection.commit();
             } catch (SQLException e) {
                 connection.rollback();
@@ -196,6 +215,7 @@ public abstract class AbstractBase {
             } finally {
                 connection.setAutoCommit(previousAutoCommit);
             }
+            return authorUUID;
         }
     }
 

@@ -89,8 +89,8 @@ public class PlayExecutor implements SubCommand {
         }
 
         sendModeConflictFeedback(sender, originalSpeaker, originalSilent, speakerMode != null, silentMode != null, wrapper);
-        wrapper.play(song);
-        sendPlayFeedback(sender, parsed.target(), song, wrapper);
+        wrapper.play(new com.huidu.musicboxplus.core.player.playlist.SingletonPlayList(song), -1,
+                () -> sendPlayFeedback(sender, parsed.target(), song, wrapper));
     }
 
     private ParsedPlayTarget resolveTarget(CommandSender sender, String[] args) {

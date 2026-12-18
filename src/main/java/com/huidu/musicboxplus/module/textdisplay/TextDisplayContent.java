@@ -36,11 +36,11 @@ final class TextDisplayContent {
             return hasLine ? content : Component.text(name, NamedTextColor.DARK_GRAY);
         }
 
-        int totalTicks = current.getLength();
-        double progress = totalTicks <= 0 ? 0.0 : Math.max(0.0, Math.min(1.0, (double) currentTick / (double) totalTicks));
-        float effectiveSpeed = Math.max(0.1f, current.getSpeed() * speedMultiplier);
-        String currentTime = formatClock((int) Math.floor(currentTick / effectiveSpeed));
-        String totalTime = formatClock((int) Math.floor(totalTicks / effectiveSpeed));
+        var timing = current.timing();
+        double progress = timing.progressAt(currentTick);
+        double multiplier = Math.max(0.01, speedMultiplier);
+        String currentTime = formatClock((int) (timing.secondsAt(currentTick) / multiplier));
+        String totalTime = formatClock((int) (timing.duration() / multiplier));
 
         if (options.isShowSong()) {
             content = appendLine(content, Component.text(current.getName(), NamedTextColor.GREEN), hasLine);

@@ -76,6 +76,14 @@ implements PlayerSongPlayer {
     }
 
     @Override
+    protected void dispatchSongEnd(Runnable finish) {
+        Player player = model.getWrapper().getPlayer();
+        if (player != null) {
+            com.huidu.musicboxplus.common.utils.scheduler.Scheduler.entity(player, finish);
+        }
+    }
+
+    @Override
     protected void onSongFinished() {
         this.onSongEnd();
     }
@@ -107,7 +115,7 @@ implements PlayerSongPlayer {
 
     public void playTick(@NotNull Player player, int tick) {
         // Progress updates are throttled inside model.nextTick (once per 20 ticks); do not repeat it here.
-        this.model.nextTick(this.cachedSongLength, tick);
+        this.model.nextTick(tick);
 
         CompiledSong compiled = this.compiledSong;
         if (compiled == null || compiled.noteStart(tick) >= compiled.noteEnd(tick) || this.volume <= 0) {

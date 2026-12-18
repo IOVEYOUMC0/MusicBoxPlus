@@ -80,7 +80,7 @@ public abstract class AbstractEnginePlayer implements MusicBoxSongPlayer {
     private final PlaybackCursor cursor;
     private volatile int distance = 16;
     private volatile boolean destroyed;
-    private volatile boolean songEndReported;
+    private long songEndReported = Long.MIN_VALUE;
 
     private final PlaybackClock.Target target = new PlaybackClock.Target() {
         @Override
@@ -89,13 +89,13 @@ public abstract class AbstractEnginePlayer implements MusicBoxSongPlayer {
         }
 
         @Override
-        public void playTicks(int firstTick, int count) {
-            dispatchTicks(firstTick, count);
+        public void playTicks(long playbackVersion, int firstTick, int count) {
+            dispatchTicks(playbackVersion, firstTick, count);
         }
 
         @Override
-        public void songFinished() {
-            reportSongEnd();
+        public void songFinished(long playbackVersion) {
+            reportSongEnd(playbackVersion);
         }
 
         @Override
@@ -119,8 +119,8 @@ public abstract class AbstractEnginePlayer implements MusicBoxSongPlayer {
     // Called once when the song runs out, on the region from dispatchLocation.
     protected abstract void onSongFinished();
 
-    private void dispatchTicks(int firstTick, int count) {
-        if (destroyed || playerList.isEmpty()) {
+    private void dispatchTicks(long playbackVersion, int firstTick, int count) {
+        if (!isCurrentPlayback(playbackVersion) || playerList.isEmpty()) {
             return;
         }
         // The clock runs on its own thread, so a tick can come due in the middle of onDisable.
@@ -137,9 +137,9 @@ public abstract class AbstractEnginePlayer implements MusicBoxSongPlayer {
                 // Clock thread -> main thread, one dispatch for every listener. Routed through the
                 // Scheduler facade like every other scheduling call (the facade is the one place
                 // allowed to name Paper's scheduler API, which keeps the Folia audit a single scan).
-                Scheduler.global(() -> dispatchTicksInline(firstTick, count));
+                Scheduler.global(() -> dispatchTicksInline(playbackVersion, firstTick, count));
             } else {
-                dispatchTicksInline(firstTick, count);
+                dispatchTicksInline(playbackVersion, firstTick, count);
             }
             return;
         }
@@ -155,44 +155,49 @@ public abstract class AbstractEnginePlayer implements MusicBoxSongPlayer {
                 continue;
             }
             Scheduler.entity(listener, () -> {
-                if (destroyed || !listener.isOnline()) {
+                if (!isCurrentPlayback(playbackVersion) || !listener.isOnline()) {
                     return;
                 }
-                for (int i = 0; i < count; i++) {
+                for (int i = 0; i < count && isCurrentPlayback(playbackVersion); i++) {
                     playTick(listener, firstTick + i);
                 }
             });
         }
     }
 
-    private void dispatchTicksInline(int firstTick, int count) {
+    private void dispatchTicksInline(long playbackVersion, int firstTick, int count) {
         for (UUID uuid : playerList.keySet()) {
             Player listener = resolveListener(uuid);
             if (listener == null || !listener.isOnline()) {
                 continue;
             }
-            if (destroyed) {
+            if (!isCurrentPlayback(playbackVersion)) {
                 return;
             }
-            for (int i = 0; i < count; i++) {
+            for (int i = 0; i < count && isCurrentPlayback(playbackVersion); i++) {
                 playTick(listener, firstTick + i);
             }
         }
     }
 
-    private void reportSongEnd() {
-        if (destroyed || songEndReported) {
+    private boolean isCurrentPlayback(long playbackVersion) {
+        return !destroyed && cursor.playbackVersion() == playbackVersion;
+    }
+
+    private void reportSongEnd(long playbackVersion) {
+        if (!isCurrentPlayback(playbackVersion) || songEndReported == playbackVersion) {
             return;
         }
-        songEndReported = true;
-        Location at = dispatchLocation();
-        Runnable finish = () -> {
-            // Re-checked on the region thread: setSong()/setTick() issued after the report re-arm
-            // the flag, and a freshly restarted song must not be treated as finished again.
-            if (!destroyed && songEndReported) {
+        songEndReported = playbackVersion;
+        dispatchSongEnd(() -> {
+            if (isCurrentPlayback(playbackVersion)) {
                 onSongFinished();
             }
-        };
+        });
+    }
+
+    protected void dispatchSongEnd(Runnable finish) {
+        Location at = dispatchLocation();
         if (at != null) {
             Scheduler.region(at, finish);
         } else {
@@ -208,7 +213,9 @@ public abstract class AbstractEnginePlayer implements MusicBoxSongPlayer {
     // track change both need.
     public void setSong(CompiledSong song) {
         cursor.setSong(song);
-        songEndReported = false;
+        if (cursor.isPlaying()) {
+            clock().register(target);
+        }
     }
 
     @Override
@@ -219,7 +226,9 @@ public abstract class AbstractEnginePlayer implements MusicBoxSongPlayer {
     @Override
     public void setTick(int tick) {
         cursor.seek(tick);
-        songEndReported = false;
+        if (cursor.isPlaying()) {
+            clock().register(target);
+        }
     }
 
     @Override

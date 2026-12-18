@@ -81,7 +81,7 @@ public class SearchResultGUI {
                         : searchLore;
             }
             ItemStack stack = song.getSongStack(null, lore, false);
-            gui.addItem(slot, stack, new ClickAction(() -> {
+            gui.addItem(slot, stack, new ClickAction(event -> {
                 if (params != null && params.getOnSongLeftClick() != null && sourceGui != null) {
                     params.getOnSongLeftClick().accept(wrapper, sourceGui.createSongData(song, params, page, guiType));
                     return;
@@ -91,6 +91,15 @@ public class SearchResultGUI {
                     return;
                 }
                 wrapper.play(new SingletonPlayList(song));
+            }, event -> {
+                if (params == null || sourceGui == null) {
+                    return;
+                }
+                var action = event.isShiftClick() && params.getOnSongShiftRightClick() != null
+                        ? params.getOnSongShiftRightClick() : params.getOnSongRightClick();
+                if (action != null) {
+                    action.accept(wrapper, sourceGui.createSongData(song, params, page, guiType));
+                }
             }));
         }
         gui.open(wrapper.getPlayer());

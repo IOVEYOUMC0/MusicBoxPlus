@@ -38,6 +38,7 @@ public class PlayerMusicManager {
     // newer synchronous save (or after a pending queue has drained and been refilled).
     private final Map<UUID, Long> lastSavedVersions = new ConcurrentHashMap<>();
     private final java.util.function.Predicate<PlayerMusic> persistenceOverride;
+    private final java.util.function.Function<UUID, UUID> deletionOverride;
     private final Map<UUID, CompletableFuture<Boolean>> saveChains = new ConcurrentHashMap<>();
 
     public static PlayerMusicManager getInstance() {
@@ -57,12 +58,19 @@ public class PlayerMusicManager {
 
     private PlayerMusicManager() {
         this.persistenceOverride = null;
+        this.deletionOverride = null;
     }
 
     // Inject only the durable-write boundary for deterministic ordering/rollback tests, without
     // starting Bukkit or a JDBC pool. Public entry points still use the same coordinator below.
     PlayerMusicManager(java.util.function.Predicate<PlayerMusic> persistenceOverride) {
+        this(persistenceOverride, null);
+    }
+
+    PlayerMusicManager(java.util.function.Predicate<PlayerMusic> persistenceOverride,
+                       java.util.function.Function<UUID, UUID> deletionOverride) {
         this.persistenceOverride = Objects.requireNonNull(persistenceOverride);
+        this.deletionOverride = deletionOverride;
     }
 
     private void cacheMusic(PlayerMusic music) {
@@ -548,35 +556,37 @@ public class PlayerMusicManager {
     }
 
     private boolean deleteMusicSync(UUID musicId) {
+        if (musicId == null) {
+            return false;
+        }
         PlayerMusic music = musicByIdCache.get(musicId);
-        if (music == null) {
+        UUID authorUUID = music == null ? null : music.getAuthorUUID();
+
+        if (deletionOverride == null && !DatabaseLoader.isInitialized()) {
             return false;
         }
 
-        if (!DatabaseLoader.isInitialized()) {
-            return false;
-        }
-
-        UUID authorUUID = music.getAuthorUUID();
-
+        UUID storedAuthor;
         synchronized (this) {
             try {
-                AbstractBase base = DatabaseLoader.getBase();
                 // Atomic transactional delete of the music row + its note rows (no reliance
-                // on FK cascade / SQLite foreign_keys pragma).
-                base.deletePlayerMusicWithNotes(musicId.toString());
+                // on FK cascade / SQLite foreign_keys pragma). The owner comes from the row so
+                // deletion still works after the in-memory copy was discarded.
+                storedAuthor = deletionOverride != null
+                        ? deletionOverride.apply(musicId)
+                        : DatabaseLoader.getBase().deletePlayerMusicWithNotes(musicId.toString());
 
-                List<PlayerMusic> playerMusicList = playerMusicCache.get(authorUUID);
-                if (playerMusicList != null) {
-                    playerMusicList.removeIf(m -> m.getUniqueId().equals(musicId));
+                if (storedAuthor != null) {
+                    authorUUID = storedAuthor;
                 }
-                musicByIdCache.remove(musicId);
-                com.huidu.musicboxplus.core.song.MusicBoxSongManager.invalidatePlayerMusicAdapter(musicId);
-                pendingSaves.drop(musicId);
-                lastSavedDigests.remove(musicId);
-                lastSavedVersions.remove(musicId);
-                lastWrittenNoteDigests.remove(musicId);
-                saveChains.remove(musicId);
+                removeMusicFromCaches(authorUUID, musicId);
+                // A cache miss gives us no bucket to target. Sweep them so a stale secondary
+                // entry cannot make a deleted copy visible after an unusual partial cache load.
+                if (authorUUID == null) {
+                    for (List<PlayerMusic> bucket : playerMusicCache.values()) {
+                        bucket.removeIf(existing -> existing.getUniqueId().equals(musicId));
+                    }
+                }
             } catch (Exception e) {
                 MusicBox.getInstance().getLogger().log(Level.SEVERE, "Failed to delete player music: " + musicId, e);
                 return false;
@@ -587,7 +597,7 @@ public class PlayerMusicManager {
         // published listing that referenced this now-deleted source music so it can't dangle.
         com.huidu.musicboxplus.module.edit.publish.PublishedMusicManager publishedManager =
                 com.huidu.musicboxplus.module.edit.publish.PublishedMusicManager.getExistingInstance();
-        if (publishedManager != null) {
+        if (publishedManager != null && authorUUID != null) {
             publishedManager.onSourceMusicDeleted(authorUUID, musicId);
         }
         return true;
@@ -752,7 +762,7 @@ public class PlayerMusicManager {
     }
 
     private void removeMusicFromCaches(UUID authorUUID, UUID musicId) {
-        List<PlayerMusic> playerMusicList = playerMusicCache.get(authorUUID);
+        List<PlayerMusic> playerMusicList = authorUUID == null ? null : playerMusicCache.get(authorUUID);
         if (playerMusicList != null) {
             playerMusicList.removeIf(existing -> existing.getUniqueId().equals(musicId));
         }

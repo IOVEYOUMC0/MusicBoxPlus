@@ -115,6 +115,14 @@ public class SpeakerPlayer extends com.huidu.musicboxplus.core.player.AbstractEn
     }
 
     @Override
+    protected void dispatchSongEnd(Runnable finish) {
+        Player player = owner.getPlayer();
+        if (player != null) {
+            com.huidu.musicboxplus.common.utils.scheduler.Scheduler.entity(player, finish);
+        }
+    }
+
+    @Override
     protected void onSongFinished() {
         this.onSongEnd();
     }
@@ -238,7 +246,7 @@ public class SpeakerPlayer extends com.huidu.musicboxplus.core.player.AbstractEn
             }
         }
         if (this.ownerUuid != null && player.getUniqueId().equals(this.ownerUuid)) {
-            this.model.nextTick(compiled != null ? compiled.lengthTicks() : 0, tick);
+            this.model.nextTick(tick);
             if (!this.ownerVanishedSnapshot && hasNotes && this.noteParticleDue()) {
                 this.spawnNote(player);
             }

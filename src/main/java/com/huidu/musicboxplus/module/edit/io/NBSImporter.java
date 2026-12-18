@@ -4,6 +4,8 @@ import com.huidu.musicboxplus.MusicBox;
 import com.huidu.musicboxplus.common.utils.DebugLogger;
 import com.huidu.musicboxplus.common.utils.StringUtils;
 import com.huidu.musicboxplus.core.nbs.NbsReader;
+import com.huidu.musicboxplus.core.engine.SongTiming;
+import com.huidu.musicboxplus.core.sound.SongInstruments;
 import com.huidu.musicboxplus.core.nbs.RawNbsNote;
 import com.huidu.musicboxplus.core.nbs.RawNbsSong;
 import com.huidu.musicboxplus.module.edit.MusicNote;
@@ -15,6 +17,8 @@ import org.bukkit.entity.Player;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.UUID;
 
 public class NBSImporter {
@@ -35,7 +39,7 @@ public class NBSImporter {
     }
 
     public PlayerMusic importFromFile(File file, String author, UUID authorUUID) throws IOException {
-        return convertToPlayerMusic(NbsReader.read(file.toPath()), author, authorUUID, file.getName());
+        return importSong(NbsReader.read(file.toPath()), author, authorUUID, file.getName()).music();
     }
 
     public PlayerMusic importFromStream(InputStream stream, String fileName, Player player) throws IOException {
@@ -43,14 +47,14 @@ public class NBSImporter {
     }
 
     public PlayerMusic importFromStream(InputStream stream, String fileName, String author, UUID authorUUID) throws IOException {
-        return convertToPlayerMusic(NbsReader.read(stream), author, authorUUID, fileName);
+        return importSong(NbsReader.read(stream), author, authorUUID, fileName).music();
     }
 
     public PlayerMusic importFromBytes(byte[] data, String fileName, String author, UUID authorUUID) throws IOException {
-        return convertToPlayerMusic(NbsReader.read(data), author, authorUUID, fileName);
+        return importSong(NbsReader.read(data), author, authorUUID, fileName).music();
     }
 
-    private PlayerMusic convertToPlayerMusic(RawNbsSong song, String author, UUID authorUUID, String fileName) throws IOException {
+    MusicFileImporter.ImportResult importSong(RawNbsSong song, String author, UUID authorUUID, String fileName) throws IOException {
         // The imported file's name, minus its extension, is the fallback for a header title that
         // cannot be carrying the name -- an empty one, one that is all '?', or one that sits inside
         // the single-byte space while the file name does not (see StringUtils.songNameFromHeader).
@@ -72,21 +76,8 @@ public class NBSImporter {
             music.setDescription(description);
         }
 
-        for (RawNbsNote nbsNote : song.notes()) {
-            int tick = nbsNote.tick();
-            int pitch = NotePitchMapper.nbsKeyToEditorPitch(nbsNote.key(), (short) nbsNote.finePitch());
-            MusicNote.NoteInstrument instrument =
-                    convertNBSInstrument(nbsNote.instrument(), song.vanillaInstrumentCount());
-
-            MusicNote existingNote = music.getNote(pitch, tick);
-            if (existingNote == null) {
-                MusicNote newNote = new MusicNote(pitch, tick);
-                newNote.addInstrument(instrument);
-                music.addNote(newNote);
-            } else if (!existingNote.getInstruments().contains(instrument)) {
-                existingNote.addInstrument(instrument);
-            }
-        }
+        List<String> warnings = importNotes(song, toTicksPerSecond(tempoMapping),
+                (pitch, tick, instrument) -> addEditorNote(music, pitch, tick, instrument));
 
         if (music.getNoteCount() > MusicFileImporter.MAX_IMPORT_NOTES) {
             throw new IOException("Imported file has too many notes ("
@@ -103,7 +94,69 @@ public class NBSImporter {
                 + ", subdivision: " + tempoMapping.beatSubdivision()
                 + ", source speed: " + speed);
 
-        return music;
+        return new MusicFileImporter.ImportResult(music, MusicFileImporter.ImportFormat.NBS, warnings);
+    }
+
+    @FunctionalInterface
+    interface NoteSink {
+        /** Returns false when the editor already contains this note and instrument. */
+        boolean add(int pitch, int tick, int instrument);
+    }
+
+    // The editor uses one BPM. Preserve elapsed time by mapping each note to the nearest
+    // editor tick, and report any lossy conversions once per file.
+    static List<String> importNotes(RawNbsSong song, double editorRate, NoteSink sink) throws IOException {
+        var warnings = new LinkedHashSet<String>();
+        var instruments = SongInstruments.of(song);
+        var timing = SongTiming.of(song, instruments, NbsReader.MAX_TICKS);
+        for (RawNbsNote note : song.notes()) {
+            if (instruments.isTempoChanger(note.instrument())) {
+                warnings.add("tempo_remapped");
+                continue;
+            }
+            var layer = note.layer() >= 0 && note.layer() < song.layers().size()
+                    ? song.layers().get(note.layer()) : null;
+            if (note.velocity() == 0 || (layer != null && layer.volume() == 0)
+                    || instruments.isSilent(note.instrument())) {
+                continue;
+            }
+            if (note.velocity() != 100 || note.panning() != 100 ||
+                    (layer != null && (layer.volume() != 100 || layer.panning() != 100))) {
+                warnings.add("dynamics_flattened");
+            }
+            boolean custom = instruments.isCustom(note.instrument());
+            if (custom) warnings.add("custom_to_harp");
+            double position = timing.secondsAt(note.tick()) * editorRate;
+            if (position > NbsReader.MAX_TICKS) {
+                throw new IOException("Imported song exceeds the editor tick limit");
+            }
+            int tick = (int) Math.round(position);
+            if (Math.abs(tick - position) > 0.001 || note.finePitch() % 100 != 0) {
+                warnings.add("notes_quantized");
+            }
+            int pitch = NotePitchMapper.nbsKeyToEditorPitch(note.key(), (short) note.finePitch());
+            int originalPitch = Math.round(note.key() + note.finePitch() / 100f) - NotePitchMapper.MINECRAFT_MIN_NBS_KEY;
+            if (originalPitch != pitch) warnings.add(originalPitch < pitch ? "pitch_clamped_low" : "pitch_clamped_high");
+            if (!sink.add(pitch, tick, custom ? 0 : note.instrument())) {
+                warnings.add("notes_quantized");
+            }
+        }
+        return List.copyOf(warnings);
+    }
+
+    private static boolean addEditorNote(PlayerMusic music, int pitch, int tick, int instrumentId) {
+        var instrument = convertNBSInstrument(instrumentId);
+        MusicNote existing = music.getNote(pitch, tick);
+        if (existing == null) {
+            MusicNote created = new MusicNote(pitch, tick);
+            created.addInstrument(instrument);
+            music.addNote(created);
+        } else if (!existing.getInstruments().contains(instrument)) {
+            existing.addInstrument(instrument);
+        } else {
+            return false;
+        }
+        return true;
     }
 
     private TempoMapping chooseTempoMapping(float speed) {
@@ -153,16 +206,7 @@ public class NBSImporter {
         }
     }
 
-    // vanillaInstrumentCount is the file's own boundary between vanilla ids and its custom
-    // instrument table; ids at or above it index the custom table and mean nothing here.
-    // Mapping them by number turned e.g. a "Tempo Changer" marker (id 16 in a file whose count
-    // is 16) into an audible trumpet, which a re-export then froze in place as a real one.
-    // The editor's enum cannot represent a custom instrument at all, so HARP is the honest
-    // fallback -- the same one the default branch already uses.
-    private MusicNote.NoteInstrument convertNBSInstrument(int nbsInstrument, int vanillaInstrumentCount) {
-        if (vanillaInstrumentCount > 0 && nbsInstrument >= vanillaInstrumentCount) {
-            return MusicNote.NoteInstrument.HARP;
-        }
+    private static MusicNote.NoteInstrument convertNBSInstrument(int nbsInstrument) {
         switch (nbsInstrument) {
             case 1:
                 return MusicNote.NoteInstrument.BASS;

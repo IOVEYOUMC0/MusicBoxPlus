@@ -95,7 +95,7 @@ public class RecentSongsGUI {
                 double price = EconomyUtils.getDiscPrice();
                 List<String> lore = new java.util.ArrayList<>();
                 for (String line : shopLoreTemplate) {
-                    lore.add(line.replace("{price}", String.format("%.0f", price)));
+                    lore.add(line.replace("{price}", EconomyUtils.formatAmount(price)));
                 }
                 stack = ItemUtils.addLore(stack, lore);
                 gui.addItem(slot, stack, new ClickAction(() -> GUIActions.playerBuyMusic(this.wrapper, song)));

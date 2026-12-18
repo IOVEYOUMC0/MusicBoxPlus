@@ -3,10 +3,10 @@ package com.huidu.musicboxplus.core.song;
 import com.huidu.musicboxplus.MusicBox;
 import com.huidu.musicboxplus.common.Paths;
 import com.huidu.musicboxplus.common.config.GUIConfigManager;
-import com.huidu.musicboxplus.common.lang.Lang;
 import com.huidu.musicboxplus.common.utils.*;
 import com.huidu.musicboxplus.common.utils.nbt.ItemNbt;
 import com.huidu.musicboxplus.core.engine.CompiledSong;
+import com.huidu.musicboxplus.core.engine.SongTiming;
 import com.huidu.musicboxplus.core.nbs.NbsReader;
 import com.huidu.musicboxplus.core.nbs.RawNbsSong;
 import org.bukkit.Material;
@@ -23,11 +23,11 @@ import com.huidu.musicboxplus.common.config.SongItemConfig;
 public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSong {
     private final File file;
     private final String name;
-    private final Map<String, String> hoverMap = new HashMap<String, String>();
+    private final Map<String, String> hoverMap = new java.util.concurrent.ConcurrentHashMap<>();
     private final MusicBoxSongContainer container;
     private final int length;
     private final float speed;
-    private final int duration;
+    private volatile SongTiming timing;
     private final int hash;
     // Disc/database hash remains stable, but compiled content belongs to this exact generation.
     private final long compiledIdentity = CompiledSongCache.newIdentity();
@@ -84,11 +84,11 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
                 FileUtils.getFilename(this.file.getName())));
         this.length = Math.max(1, song.lengthTicks());
         this.speed = song.ticksPerSecond();
-        this.duration = this.speed == 0.0f ? 0 : (int)Math.floor((float)this.length / this.speed);
-        String time = StringUtils.toHumanTime(this.duration);
+        this.timing = SongTiming.constant(length, speed);
+        String time = StringUtils.toHumanTime(getDuration());
         this.hoverMap.put("{length}", time);
-        this.hoverMap.put("{author}", song.author());
-        this.hoverMap.put("{original_author}", song.originalAuthor());
+        this.hoverMap.put("{author}", Objects.requireNonNullElse(song.author(), ""));
+        this.hoverMap.put("{original_author}", Objects.requireNonNullElse(song.originalAuthor(), ""));
         this.hoverMap.put("{name}", this.getName());
     }
 
@@ -103,10 +103,10 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
         this.name = StringUtils.t(StringUtils.getOrEmpty(music.getName(), () -> music.getUniqueId().toString()));
         this.speed = Math.max(0.1f, music.getBpm() * Math.max(1, music.getBeatSubdivision()) / 60.0f);
         this.length = Math.max(1, music.getMaxTick() + 1);
-        this.duration = this.speed == 0.0f ? 0 : (int) Math.floor((float) this.length / this.speed);
-        this.hoverMap.put("{length}", StringUtils.toHumanTime(this.duration));
-        this.hoverMap.put("{author}", music.getAuthor());
-        this.hoverMap.put("{original_author}", music.getAuthor());
+        this.timing = SongTiming.constant(length, speed);
+        this.hoverMap.put("{length}", StringUtils.toHumanTime(getDuration()));
+        this.hoverMap.put("{author}", Objects.requireNonNullElse(music.getAuthor(), ""));
+        this.hoverMap.put("{original_author}", Objects.requireNonNullElse(music.getAuthor(), ""));
         this.hoverMap.put("{name}", this.name);
     }
 
@@ -119,7 +119,7 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
 
     public void addAlias(String alias) {
         if (alias != null && !alias.trim().isEmpty()) {
-            this.aliases.add(alias.trim().toLowerCase());
+            this.aliases.add(alias.trim().toLowerCase(Locale.ROOT));
             this.invalidateBaseLore();
         }
     }
@@ -134,21 +134,21 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
 
     public void addTag(String tag) {
         if (tag != null && !tag.trim().isEmpty()) {
-            this.tags.add(tag.trim().toLowerCase());
+            this.tags.add(tag.trim().toLowerCase(Locale.ROOT));
             this.invalidateBaseLore();
         }
     }
 
     public void removeAlias(String alias) {
         if (alias != null) {
-            this.aliases.remove(alias.trim().toLowerCase());
+            this.aliases.remove(alias.trim().toLowerCase(Locale.ROOT));
             this.invalidateBaseLore();
         }
     }
 
     public void removeTag(String tag) {
         if (tag != null) {
-            this.tags.remove(tag.trim().toLowerCase());
+            this.tags.remove(tag.trim().toLowerCase(Locale.ROOT));
             this.invalidateBaseLore();
         }
     }
@@ -226,8 +226,8 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
         if (query == null || query.trim().isEmpty()) {
             return false;
         }
-        String lowerQuery = query.toLowerCase().trim();
-        if (this.name.toLowerCase().contains(lowerQuery)) {
+        String lowerQuery = query.toLowerCase(Locale.ROOT).trim();
+        if (this.name.toLowerCase(Locale.ROOT).contains(lowerQuery)) {
             return true;
         }
         for (String alias : this.aliases) {
@@ -242,15 +242,19 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
     }
 
     public int getDuration() {
-        return this.duration;
+        return timing.tempoAt(0) <= 0 ? 0 : (int) timing.duration();
+    }
+
+    public SongTiming timing() {
+        return timing;
     }
 
     public String getAuthor() {
-        return this.hoverMap.getOrDefault("{author}", Lang.UNKNOWN.toString());
+        return this.hoverMap.get("{author}");
     }
 
     public String getOriginalAuthor() {
-        return this.hoverMap.getOrDefault("{original_author}", Lang.UNKNOWN.toString());
+        return this.hoverMap.get("{original_author}");
     }
 
     public String getLengthFormatted() {
@@ -377,6 +381,11 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
         if (compiled == null) {
             throw new SongNullException("Song can't be loaded");
         }
+        // Catalog scans read headers only. Keep just the small timeline after first compilation,
+        // so clearing the arrangement cache does not revert the reported length to header tempo.
+        timing = compiled.timing();
+        hoverMap.put("{length}", StringUtils.toHumanTime(getDuration()));
+        cachedBaseLore = null;
         this.compiled = new SoftReference<>(new Compiled(compiled, overrides));
         CompiledSongCache.put(this.compiledIdentity, overrides, compiled);
         return compiled;

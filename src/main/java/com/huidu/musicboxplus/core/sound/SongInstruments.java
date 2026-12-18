@@ -53,11 +53,14 @@ public final class SongInstruments {
     // overrides (those are authored against the vanilla layout).
     private final int[] sampleKeys;
     private final int vanillaCount;
+    private final boolean[] tempoChangers;
 
-    private SongInstruments(String[][] variants, boolean[] plainVanilla, int[] sampleKeys, int vanillaCount) {
+    private SongInstruments(String[][] variants, boolean[] plainVanilla, int[] sampleKeys,
+                            boolean[] tempoChangers, int vanillaCount) {
         this.variants = variants;
         this.plainVanilla = plainVanilla;
         this.sampleKeys = sampleKeys;
+        this.tempoChangers = tempoChangers;
         this.vanillaCount = vanillaCount;
     }
 
@@ -115,6 +118,7 @@ public final class SongInstruments {
         String[][] table = new String[total][];
         boolean[] plain = new boolean[total];
         int[] sampleKeys = new int[total];
+        boolean[] tempoChangers = new boolean[total];
         for (int id = 0; id < total; id++) {
             String base;
             String override = id < vanilla ? soundOverrides.get(id) : null;
@@ -131,9 +135,15 @@ public final class SongInstruments {
             sampleKeys[id] = id < vanilla
                     ? NBS_DEFAULT_KEY
                     : clampSampleKey(customInstruments.get(id - vanilla).pitch());
+            if (id >= vanilla) {
+                RawNbsCustomInstrument custom = customInstruments.get(id - vanilla);
+                tempoChangers[id] = custom.name() != null
+                        && custom.name().trim().equalsIgnoreCase("Tempo Changer")
+                        && (custom.soundFile() == null || custom.soundFile().isBlank());
+            }
             table[id] = buildVariants(base);
         }
-        return new SongInstruments(table, plain, sampleKeys, vanilla);
+        return new SongInstruments(table, plain, sampleKeys, tempoChangers, vanilla);
     }
 
     // Sound name for transpose mode: no bucket suffix.
@@ -169,6 +179,11 @@ public final class SongInstruments {
     // handing an empty name to playSound sends every listener a useless sound packet.
     public boolean isSilent(int instrumentId) {
         return soundName(instrumentId, NotePitch.NATURAL_BUCKET).isEmpty();
+    }
+
+    /** Returns whether this custom instrument carries NBS tempo-change markers. */
+    public boolean isTempoChanger(int instrumentId) {
+        return instrumentId >= 0 && instrumentId < tempoChangers.length && tempoChangers[instrumentId];
     }
 
     public int size() {

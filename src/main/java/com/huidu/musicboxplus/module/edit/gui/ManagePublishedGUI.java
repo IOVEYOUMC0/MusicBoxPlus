@@ -5,6 +5,7 @@ import com.huidu.musicboxplus.module.gui.minecraft.MenuClick;
 
 import com.huidu.musicboxplus.common.config.GUIConfigManager;
 import com.huidu.musicboxplus.common.lang.Lang;
+import com.huidu.musicboxplus.common.utils.EconomyUtils;
 import com.huidu.musicboxplus.common.utils.ItemUtils;
 import com.huidu.musicboxplus.common.utils.MessageUtils;
 import com.huidu.musicboxplus.common.utils.MiniMessageUtils;
@@ -72,11 +73,11 @@ public class ManagePublishedGUI implements Menu {
             HotbarButtonConfig priceConfig = config.getButton("price");
             List<String> lore = new ArrayList<>();
             for (String line : priceConfig.getLore()) {
-                lore.add(line.replace("{price}", String.format("%.0f", published.getPrice()))
+                lore.add(line.replace("{price}", EconomyUtils.formatAmount(published.getPrice()))
                         .replace("{sales}", String.valueOf(published.getSalesCount()))
                         .replace("{revenue}", String.format("%.2f", published.getTotalRevenue())));
             }
-            String name = priceConfig.getName().replace("{price}", String.format("%.0f", published.getPrice()));
+            String name = priceConfig.getName().replace("{price}", EconomyUtils.formatAmount(published.getPrice()));
             ItemStack priceItem = ItemUtils.createStack(priceConfig.getMaterial(), name, lore, priceConfig.getCustomModelData(), priceConfig.getItemModel(), priceConfig.getCraftEngineItem());
             inventory.setItem(priceSlot, priceItem);
         }
@@ -186,7 +187,7 @@ public class ManagePublishedGUI implements Menu {
                 input -> applyPriceInput(input),
                 this::open
         );
-        MessageUtils.send(player, Lang.PUBLISH_PRICE_EDIT_PROMPT, "{price}", String.format("%.0f", published.getPrice()));
+        MessageUtils.send(player, Lang.PUBLISH_PRICE_EDIT_PROMPT, "{price}", EconomyUtils.formatAmount(published.getPrice()));
     }
 
     private void applyPriceInput(String input) {
@@ -197,8 +198,8 @@ public class ManagePublishedGUI implements Menu {
 
             if (!Double.isFinite(price) || price < minPrice || price > maxPrice) {
                 MessageUtils.send(player, Lang.PUBLISH_PRICE_RANGE_ERROR.toString(
-                        "{min}", String.format("%.0f", minPrice),
-                        "{max}", String.format("%.0f", maxPrice)
+                        "{min}", EconomyUtils.formatAmount(minPrice),
+                        "{max}", EconomyUtils.formatAmount(maxPrice)
                 ));
                 open();
                 return;
@@ -207,7 +208,7 @@ public class ManagePublishedGUI implements Menu {
             boolean success = PublishedMusicManager.getInstance()
                     .updatePrice(published.getUniqueId(), price, player.getUniqueId());
             if (success) {
-                MessageUtils.send(player, Lang.PUBLISH_PRICE_SET, "{price}", String.format("%.0f", price));
+                MessageUtils.send(player, Lang.PUBLISH_PRICE_SET, "{price}", EconomyUtils.formatAmount(price));
                 refresh();
             } else {
                 MessageUtils.send(player, Lang.OPERATION_FAILED);

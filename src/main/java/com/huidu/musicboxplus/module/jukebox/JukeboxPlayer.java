@@ -27,6 +27,7 @@ import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.NotNull;
 
 import java.util.Objects;
+import java.util.function.Consumer;
 
 public class JukeboxPlayer extends AbstractBlockPlayer implements com.huidu.musicboxplus.api.player.VanillaJukeboxPlayback {
     private Location infoSign;
@@ -126,6 +127,10 @@ public class JukeboxPlayer extends AbstractBlockPlayer implements com.huidu.musi
     }
 
     public static void createNew(Jukebox snapshot) {
+        createNew(snapshot, null);
+    }
+
+    public static void createNew(Jukebox snapshot, Consumer<JukeboxPlayer> onRestore) {
         try {
             // Read the live block state, not the caller's snapshot. Callers capture the state
             // before the disc is swapped (BlockInteractionListener snapshots it, then
@@ -173,7 +178,11 @@ public class JukeboxPlayer extends AbstractBlockPlayer implements com.huidu.musi
                         if (!stillMatches(jukebox, expected)) {
                             return;
                         }
-                        new JukeboxPlayer(playlist, MusicBox.getInstance().getConfigObject().getJukeboxRadius(), jukebox);
+                        JukeboxPlayer player = new JukeboxPlayer(playlist,
+                                MusicBox.getInstance().getConfigObject().getJukeboxRadius(), jukebox);
+                        if (onRestore != null) {
+                            onRestore.accept(player);
+                        }
                         com.huidu.musicboxplus.core.player.PlaybackSetup.prefetchNext(playlist);
                     });
         } catch (JukeboxPlaylistInitException e) {

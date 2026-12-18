@@ -226,14 +226,14 @@ final class GUIShopActions {
 
         MessageUtils.send(player, Lang.BUY_CONTAINER_SUCCESS,
             "{count}", String.valueOf(successCount),
-            "{price}", String.format("%.0f", totalPrice)
+            "{price}", EconomyUtils.formatAmount(totalPrice)
         );
     }
 
     private static List<String> replacePrice(List<String> lore, double price) {
         List<String> result = new ArrayList<>();
         for (String line : lore) {
-            result.add(line.replace("{price}", String.format("%.0f", price)));
+            result.add(line.replace("{price}", EconomyUtils.formatAmount(price)));
         }
         return result;
     }
@@ -278,21 +278,17 @@ final class GUIShopActions {
                 .replace("{folder}", container.getName())
                 .replace("{name}", container.getName())
                 .replace("{count}", String.valueOf(songCount))
-                .replace("{price}", formatMoney(totalPrice))
-                .replace("{balance}", formatMoney(balance))
-                .replace("{need}", formatMoney(need));
+                .replace("{price}", EconomyUtils.formatAmount(totalPrice))
+                .replace("{balance}", EconomyUtils.formatAmount(balance))
+                .replace("{need}", EconomyUtils.formatAmount(need));
     }
 
     private static void sendNoMoney(Player player, double totalPrice, double balance) {
         MessageUtils.send(player, Lang.BUY_CONTAINER_NO_MONEY,
-                "{price}", formatMoney(totalPrice),
-                "{balance}", formatMoney(balance),
-                "{need}", formatMoney(totalPrice - balance)
+                "{price}", EconomyUtils.formatAmount(totalPrice),
+                "{balance}", EconomyUtils.formatAmount(balance),
+                "{need}", EconomyUtils.formatAmount(totalPrice - balance)
         );
-    }
-
-    private static String formatMoney(double value) {
-        return String.format("%.0f", value);
     }
 
     private static int countEmptySlots(Player player) {

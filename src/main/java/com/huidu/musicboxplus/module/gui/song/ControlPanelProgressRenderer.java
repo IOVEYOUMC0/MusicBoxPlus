@@ -35,7 +35,6 @@ final class ControlPanelProgressRenderer {
         MusicBoxSongPlayer musicPlayer,
         PlaybackContext context,
         boolean canSwitch,
-        float effectiveSpeed,
         Supplier<ItemStack> unavailableFallback,
         Runnable afterSeek
     ) {
@@ -73,13 +72,15 @@ final class ControlPanelProgressRenderer {
         }
 
         int allTicks = musicPlayer.getMusicBoxSong().getLength();
-        int currentTick = musicPlayer.getTick();
-        int chunkSizeInt = (int) Math.ceil((double) allTicks / (double) totalSlots);
-        double progress = (double) currentTick / (double) allTicks;
-        int currentPercent = (int) Math.floor((double) currentTick / (double) allTicks * 100.0);
-        String currentTimeStr = StringUtils.toHumanTime((int) Math.floor((float) currentTick / effectiveSpeed));
-        String totalTimeStr = StringUtils.toHumanTime((int) Math.floor((float) allTicks / effectiveSpeed));
-        String speedStr = ButtonFactory.formatSpeed(effectiveSpeed);
+        int currentTick = Math.max(0, musicPlayer.getTick());
+        var song = (com.huidu.musicboxplus.core.song.MusicBoxSong) musicPlayer.getMusicBoxSong();
+        var timing = song.timing();
+        double multiplier = Math.max(0.01, musicPlayer.getMusicBoxModel().getPlaybackSpeedMultiplier());
+        double progress = timing.progressAt(currentTick);
+        int currentPercent = (int) Math.floor(progress * 100.0);
+        String currentTimeStr = StringUtils.toHumanTime((int) (timing.secondsAt(currentTick) / multiplier));
+        String totalTimeStr = StringUtils.toHumanTime((int) (timing.duration() / multiplier));
+        String speedStr = ButtonFactory.formatSpeed((float) (timing.tempoAt(currentTick) * multiplier));
         String currentTickStr = String.valueOf(currentTick);
         String totalTickStr = String.valueOf(allTicks);
 
@@ -100,7 +101,7 @@ final class ControlPanelProgressRenderer {
 
         for (int i = 0; i < totalSlots; ++i) {
             int slot = progressSlots.get(i);
-            int chunkStart = i * chunkSizeInt;
+            int chunkStart = timing.tickAtProgress((double) i / totalSlots);
             double chunkProgress = (double) i / (double) totalSlots;
             double chunkEndProgress = (double) (i + 1) / (double) totalSlots;
             double chunkMidProgress = (chunkProgress + chunkEndProgress) / 2.0;
@@ -121,9 +122,9 @@ final class ControlPanelProgressRenderer {
                 modelData = progressBarConfig.getMaterialPlayedModelData();
             }
 
-            int chunkPercent = (int) Math.floor((double) chunkStart / (double) allTicks * 100.0);
+            int chunkPercent = (int) Math.floor(timing.progressAt(chunkStart) * 100.0);
             placeholders.put("{percent}", String.valueOf(chunkPercent));
-            placeholders.put("{time}", StringUtils.toHumanTime((int) Math.floor((float) chunkStart / effectiveSpeed)));
+            placeholders.put("{time}", StringUtils.toHumanTime((int) Math.floor(timing.secondsAt(chunkStart) / multiplier)));
             placeholders.put("{tick}", String.valueOf(chunkStart));
 
             String displayName = applyPlaceholders(formatTemplate, placeholders);

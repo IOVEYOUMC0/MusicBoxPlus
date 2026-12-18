@@ -100,7 +100,18 @@ public final class GUIActions {
         buttonMap.put(Character.valueOf(songListMapping.getPlayPause()), ButtonFactory.createPlayPauseButton());
         buttonMap.put(Character.valueOf(songListMapping.getRecentSongs()), ButtonFactory.createRecentSongsButton());
         buttonMap.put(Character.valueOf(songListMapping.getPlayMode()), ButtonFactory.createPlayModeButton());
-        DEFAULT_MODE = SongContainerGUI.SongGUIParams.builder().onSongLeftClick(GUIActions::playerPlayMusic).onContainerRightClick(GUIActions::playContainer).extraContainerLore(GUIActions::playerPlayAllContainer).buttonMap(buttonMap).songFilter(GUIActions::shouldShowInPlaybackMenus).build();
+        DEFAULT_MODE = SongContainerGUI.SongGUIParams.builder()
+                .onSongLeftClick(GUIActions::playerPlayMusic)
+                .onSongRightClick((wrapper, data) -> com.huidu.musicboxplus.module.command.subcommands.QueueExecutor
+                        .enqueue(wrapper, data.getData(), false))
+                .onSongShiftRightClick((wrapper, data) -> com.huidu.musicboxplus.module.command.subcommands.QueueExecutor
+                        .enqueue(wrapper, data.getData(), true))
+                .extraSongLore(data -> List.of(Lang.QUEUE_CLICK_HINT.toString()))
+                .onContainerRightClick(GUIActions::playContainer)
+                .extraContainerLore(GUIActions::playerPlayAllContainer)
+                .buttonMap(buttonMap)
+                .songFilter(GUIActions::shouldShowInPlaybackMenus)
+                .build();
         buttonMap = new HashMap<Character, SongContainerGUI.BarButton>();
         buttonMap.put(Character.valueOf(songListMapping.getVolume()), ButtonFactory.createVolumeButton());
         buttonMap.put(Character.valueOf(songListMapping.getSpeed()), ButtonFactory.createSpeedButton());

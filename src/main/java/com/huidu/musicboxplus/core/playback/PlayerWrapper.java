@@ -18,6 +18,7 @@ import com.huidu.musicboxplus.core.player.VolumeManager;
 import com.huidu.musicboxplus.api.player.loop.LoopMode;
 import com.huidu.musicboxplus.core.player.playlist.ListPlaylist;
 import com.huidu.musicboxplus.core.player.playlist.SingletonPlayList;
+import com.huidu.musicboxplus.core.player.playlist.QueuedPlaylist;
 import com.huidu.musicboxplus.core.song.MusicBoxSong;
 import com.huidu.musicboxplus.core.song.MusicBoxSongManager;
 import com.huidu.musicboxplus.core.song.songContainers.types.SongContainer;
@@ -38,6 +39,9 @@ import java.util.concurrent.LinkedBlockingDeque;
 
 public class PlayerWrapper {
     public static final String METADATA_KEY = "musicboxInstance";
+
+    private record RecentSaveSnapshot(long generation, List<MusicBoxSong> songs) {
+    }
 
     // Concrete player creation is a module concern (Radio/Speaker players); core holds the
     // factories and module registers them at startup, so PlayerWrapper never imports module.
@@ -65,6 +69,9 @@ public class PlayerWrapper {
     private volatile PlayerSongPlayer activePlayer;
     // Invalidates delayed/async user play requests; automatic restarts keep the current request.
     private final AtomicLong playRequestVersion = new AtomicLong();
+    private final AtomicLong pendingRequest = new AtomicLong();
+    private final AtomicLong recentLoadVersion = new AtomicLong();
+    private final AtomicLong recentWriteVersion = new AtomicLong();
     private PlayerPlayListModel playList;
     private final LinkedBlockingDeque<MusicBoxSong> recentSongs = new LinkedBlockingDeque<MusicBoxSong>();
     // The recent history fills in asynchronously after join; GUI rendering reads the deque
@@ -72,9 +79,10 @@ public class PlayerWrapper {
     // shows no "recent songs" button until the load lands. One-shot refresh callbacks below
     // let an open GUI pick the button up the moment the load finishes.
     private volatile boolean recentSongsLoaded = false;
+    private boolean recentSongsChangedBeforeLoad;
     private final List<Runnable> recentSongsLoadCallbacks = new ArrayList<Runnable>();
     private volatile BossBar playBar;
-    private float playbackSpeedMultiplier = 1.0f;
+    private float playbackSpeedMultiplier;
     private boolean seamlessPlayerSwap = false;
 
     // Recent-song persistence is throttled: every play() call refreshes the in-memory snapshot
@@ -88,11 +96,12 @@ public class PlayerWrapper {
     // recentSaveTask), and saveRecentSongsBatch is a DELETE + re-insert, so an older snapshot
     // committing last would roll the list back a song until the next flush.
     private final Object recentWriteLock = new Object();
-    private volatile List<MusicBoxSong> recentSaveSnapshot;
+    private volatile RecentSaveSnapshot recentSaveSnapshot;
     private volatile com.huidu.musicboxplus.common.utils.scheduler.MbTask recentSaveTask;
 
     private PlayerWrapper(Player player) {
         this.playerRef = new WeakReference<>(player);
+        this.playbackSpeedMultiplier = MusicBox.getInstance().getConfigObject().getSpeed().getDefaultSpeed();
         this.loadPersistentModes(player);
         MusicBoxConfig.BossBarSetting bossBarConfig = MusicBox.getInstance().getConfigObject().getBossbar();
         if (bossBarConfig.isEnable()) {
@@ -216,6 +225,7 @@ public class PlayerWrapper {
     }
 
     public void destroy(boolean saveRecentSongs) {
+        this.recentLoadVersion.incrementAndGet();
         if (saveRecentSongs) {
             // Persist immediately on the async executor. The throttled 30s flush scheduled below
             // (if any) is cancelled right after teardown, so relying on saveRecentSongs() here
@@ -285,10 +295,35 @@ public class PlayerWrapper {
         this.speaker = speaker;
         this.savePersistentModes();
         this.refreshBossBarTitle();
-        if (this.isPlayNow()) {
-            PlayerSongPlayer oldPlayer = this.getActivePlayer();
-            this.restartPlayback(oldPlayer.getPlayList(), oldPlayer.getTick());
+        PlayerSongPlayer current = this.getActivePlayer();
+        if (current != null) {
+            restartPlayback(current);
         }
+    }
+
+    public QueuedPlaylist getQueue() {
+        PlayerSongPlayer active = getActivePlayer();
+        return active != null && active.getPlayList() instanceof QueuedPlaylist queue ? queue : null;
+    }
+
+    public boolean enqueue(MusicBoxSong song, boolean next) {
+        PlayerSongPlayer active = getActivePlayer();
+        if (active == null || active.isDestroyed()) {
+            return false;
+        }
+        QueuedPlaylist queue = getQueue();
+        if (queue == null) {
+            queue = new QueuedPlaylist(active.getPlayList());
+            if (!(active.getMusicBoxModel() instanceof com.huidu.musicboxplus.core.player.models.MusicBoxSongPlayerModel model)) {
+                return false;
+            }
+            model.setPlayList(queue);
+        }
+        boolean added = queue.enqueue(song, next);
+        if (added) {
+            PlaybackSetup.prefetchNext(queue);
+        }
+        return added;
     }
 
     public void play(IPlayList song) {
@@ -308,10 +343,7 @@ public class PlayerWrapper {
             return;
         }
         final long requestVersion = this.playRequestVersion.incrementAndGet();
-        MusicBoxSong currentSong = (MusicBoxSong) playList.getCurrent();
-        if (currentSong != null) {
-            this.addRecentSong(currentSong);
-        }
+        pendingRequest.set(requestVersion);
         Player delayTarget = this.getPlayer();
         if ((delayTicks = MusicBox.getInstance().getConfigObject().getPlayDelayTicks()) > 0 && delayTarget != null) {
             com.huidu.musicboxplus.common.utils.scheduler.Scheduler.entityLater(
@@ -321,44 +353,44 @@ public class PlayerWrapper {
         }
     }
 
-    private void startPlayInternal(IPlayList playList, int tick) {
-        this.startPlayInternal(playList, tick, null);
-    }
-
-    // afterStart runs on the same thread that created the player, immediately after it exists, so
-    // callers that need to touch the new player keep working whichever path whenReady takes.
-    private void startPlayInternal(IPlayList playList, int tick, Runnable afterStart) {
-        this.startPlayInternal(playList, tick, afterStart, 0L);
-    }
-
-    // A non-zero request version belongs to a user-initiated play() call. Automatic restarts
-    // (speed/mode changes and playlist transitions) use zero and are never discarded here.
     private void startPlayInternal(IPlayList playList, int tick, Runnable afterStart, long requestVersion) {
+        if (requestVersion != playRequestVersion.get()) {
+            return;
+        }
         PlaybackSetup.whenReady(playList, this::dispatchToListener, () -> {
-            if (requestVersion != 0L && requestVersion != this.playRequestVersion.get()) {
+            if (requestVersion != playRequestVersion.get()) {
                 return;
             }
-            LoopMode oldLoopMode = this.loopMode;
-            if (this.speaker) {
-                this.startSpeakerInternal(playList);
-            } else {
-                this.startRadioInternal(playList);
-            }
-            if (this.activePlayer != null) {
-                if (tick > -1) {
-                    this.activePlayer.setTick(tick);
-                }
-                if (oldLoopMode != LoopMode.OFF) {
-                    this.activePlayer.getMusicBoxModel().setLoopMode(oldLoopMode);
-                }
-            }
-            // The next song's arrangement is built now rather than at the transition, where the
-            // cost would land on the playback thread mid-song.
-            PlaybackSetup.prefetchNext(playList);
-            if (afterStart != null) {
-                afterStart.run();
-            }
-        });
+            pendingRequest.compareAndSet(requestVersion, 0L);
+            activatePlayback(playList, tick, afterStart);
+        }, () -> pendingRequest.compareAndSet(requestVersion, 0L));
+    }
+
+    private void activatePlayback(IPlayList playList, int tick, Runnable afterStart) {
+        LoopMode oldLoopMode = this.loopMode;
+        if (this.speaker) {
+            this.startSpeakerInternal(playList);
+        } else {
+            this.startRadioInternal(playList);
+        }
+        if (this.activePlayer == null || this.activePlayer.isDestroyed()) {
+            return;
+        }
+        if (tick > -1) {
+            this.activePlayer.setTick(tick);
+        }
+        if (oldLoopMode != LoopMode.OFF) {
+            this.activePlayer.getMusicBoxModel().setLoopMode(oldLoopMode);
+        }
+        if (!seamlessPlayerSwap && this.activePlayer.getMusicBoxSong() instanceof MusicBoxSong song) {
+            this.addRecentSong(song);
+        }
+        // The next song's arrangement is built now rather than at the transition, where the
+        // cost would land on the playback thread mid-song.
+        PlaybackSetup.prefetchNext(playList);
+        if (afterStart != null) {
+            afterStart.run();
+        }
     }
 
     // Where deferred playback start belongs: this player's own thread, which owns everything the
@@ -372,25 +404,31 @@ public class PlayerWrapper {
         }
     }
 
-    private void restartPlayback(IPlayList playList, int tick) {
-        this.seamlessPlayerSwap = true;
-        try {
-            // A restart always follows a song that was just playing, so its arrangement is in
-            // memory and this runs inline; the bar update is passed along anyway so the cold path
-            // cannot silently skip it.
-            this.startPlayInternal(playList, tick, () -> {
-                if (this.activePlayer != null) {
-                    MusicBoxSong song = (MusicBoxSong) this.activePlayer.getMusicBoxSong();
-                    if (song != null && song.getLength() > 0) {
-                        double progress = Math.max(0.0, Math.min(1.0, (double)Math.max(0, tick) / (double)song.getLength()));
-                        this.setBarProgress(progress);
+    private void restartPlayback(PlayerSongPlayer previous) {
+        IPlayList playList = previous.getPlayList();
+        long version = playRequestVersion.get();
+        PlaybackSetup.whenReady(playList, this::dispatchToListener, () -> {
+            if (version != playRequestVersion.get() || previous != activePlayer || previous.isDestroyed()
+                    || previous.getPlayList() != playList) {
+                return;
+            }
+            boolean paused = previous.isPaused();
+            // seek() emits the requested tick next. The old cursor has already played its tick.
+            int nextTick = previous.getTick() + 1;
+            seamlessPlayerSwap = true;
+            try {
+                activatePlayback(playList, nextTick, () -> {
+                    if (paused) {
+                        activePlayer.pause();
                     }
-                    this.setBarVisible(true);
-                }
-            });
-        } finally {
-            this.seamlessPlayerSwap = false;
-        }
+                    if (activePlayer != null && activePlayer.getMusicBoxSong() instanceof MusicBoxSong song) {
+                        setBarProgress(song.timing().progressAt(nextTick));
+                    }
+                });
+            } finally {
+                seamlessPlayerSwap = false;
+            }
+        });
     }
 
     public void addRecentSong(MusicBoxSong song) {
@@ -406,10 +444,17 @@ public class PlayerWrapper {
             recentSongs.removeLast();
         }
 
+        if (!recentSongsLoaded) {
+            recentSongsChangedBeforeLoad = true;
+            return;
+        }
         saveRecentSongsBatchInternal();
     }
 
     private void saveRecentSongsBatchInternal() {
+        if (!recentSongsLoaded) {
+            return;
+        }
         Player player = getPlayer();
         if (player == null) {
             return;
@@ -418,7 +463,8 @@ public class PlayerWrapper {
         synchronized (recentSaveLock) {
             // Captured on the caller's (player) thread so the async flush never touches the live
             // deque across threads; a newer capture simply replaces this one before the flush.
-            recentSaveSnapshot = new ArrayList<>(recentSongs);
+            recentSaveSnapshot = new RecentSaveSnapshot(
+                    recentWriteVersion.incrementAndGet(), new ArrayList<>(recentSongs));
             if (recentSaveTask != null) {
                 return; // A flush is already pending and will pick up this snapshot.
             }
@@ -429,9 +475,9 @@ public class PlayerWrapper {
     }
 
     private void flushRecentSongs(java.util.UUID playerId) {
-        List<MusicBoxSong> toSave;
+        RecentSaveSnapshot snapshot;
         synchronized (recentSaveLock) {
-            toSave = recentSaveSnapshot;
+            snapshot = recentSaveSnapshot;
             recentSaveSnapshot = null;
             recentSaveTask = null;
         }
@@ -440,8 +486,8 @@ public class PlayerWrapper {
         // addRecentSong() next on the same monitor, which is also how the write slipped past
         // AbstractBase.getConnection()'s main-thread warning. Ordering between flushes is kept by
         // recentWriteLock inside saveRecentSongsSync, which no server thread ever contends for.
-        if (toSave != null) {
-            saveRecentSongsSync(playerId, toSave);
+        if (snapshot != null) {
+            saveRecentSongsSync(playerId, snapshot.songs(), snapshot.generation());
         }
     }
 
@@ -449,12 +495,21 @@ public class PlayerWrapper {
     // recentWriteLock rather than on recentSaveLock: saveRecentSongsBatch is a DELETE + re-insert,
     // so two overlapping flushes could otherwise commit out of order and roll the list back a song.
     // The shutdown flush queues behind an in-flight one for the same reason -- it must land last.
-    private void saveRecentSongsSync(java.util.UUID playerId, List<MusicBoxSong> songsToSave) {
+    private void saveRecentSongsSync(java.util.UUID playerId, List<MusicBoxSong> songsToSave, long generation) {
         synchronized (recentWriteLock) {
+            if (generation != recentWriteVersion.get()) {
+                return;
+            }
             try {
                 List<Integer> hashes = new ArrayList<>(songsToSave.size());
                 for (MusicBoxSong s : songsToSave) {
                     hashes.add(s.getHash());
+                }
+                if (!recentSongsLoaded) {
+                    // Logout or shutdown can beat the entity callback. Read before replacing
+                    // history, so a failed read leaves the database untouched.
+                    hashes = RecentSongHistory.mergeNewestFirst(hashes, DatabaseLoader.getBase().getRecentSongs(playerId),
+                            MusicBox.getInstance().getConfigObject().getMaxRecentSongs());
                 }
                 DatabaseLoader.getBase().saveRecentSongsBatch(playerId, hashes);
             } catch (Exception e) {
@@ -470,22 +525,28 @@ public class PlayerWrapper {
         }
         final java.util.UUID playerId = player.getUniqueId();
         final int maxRecentSongs = MusicBox.getInstance().getConfigObject().getMaxRecentSongs();
+        final long loadVersion = recentLoadVersion.get();
         com.huidu.musicboxplus.common.utils.AsyncTaskManager.runAsync(() -> {
             try {
                 List<Integer> songHashes = DatabaseLoader.getBase().getRecentSongs(playerId);
                 com.huidu.musicboxplus.common.utils.scheduler.Scheduler.entity(player, () -> {
-                    this.recentSongs.clear();
-                    int loaded = 0;
-                    for (Integer hash : songHashes) {
-                        if (loaded >= maxRecentSongs) {
-                            break;
-                        }
-                        MusicBoxSong song = MusicBoxSongManager.findSongByHash(hash).orElse(null);
-                        if (song == null) continue;
-                        this.recentSongs.add(song);
-                        loaded++;
+                    if (loadVersion != recentLoadVersion.get()) {
+                        return;
                     }
+                    Set<Integer> seen = new HashSet<>();
+                    recentSongs.forEach(song -> seen.add(song.getHash()));
+                    for (int hash : songHashes) {
+                        if (recentSongs.size() >= maxRecentSongs) break;
+                        if (seen.add(hash)) {
+                            MusicBoxSongManager.findSongByHash(hash).ifPresent(recentSongs::addLast);
+                        }
+                    }
+                    boolean changedBeforeLoad = recentSongsChangedBeforeLoad;
+                    recentSongsChangedBeforeLoad = false;
                     this.markRecentSongsLoaded();
+                    if (changedBeforeLoad) {
+                        this.saveRecentSongsBatchInternal();
+                    }
                 });
             } catch (Exception e) {
                 RuntimeDatabaseUtils.logFailure("load recent songs", e);
@@ -499,10 +560,11 @@ public class PlayerWrapper {
 
     public void saveRecentSongsNow() {
         Player player = getPlayer();
-        if (player == null) {
+        if (player == null || (!recentSongsLoaded && recentSongs.isEmpty())) {
             return;
         }
-        this.saveRecentSongsSync(player.getUniqueId(), new ArrayList<>(recentSongs));
+        long generation = recentWriteVersion.incrementAndGet();
+        this.saveRecentSongsSync(player.getUniqueId(), new ArrayList<>(recentSongs), generation);
     }
 
     // Called from destroy(boolean): writes the latest recent-songs snapshot straight to the DB
@@ -510,7 +572,7 @@ public class PlayerWrapper {
     // tearing the wrapper down (reload/shutdown may be on the global region thread).
     private void flushRecentSongsBeforeTeardown() {
         Player player = getPlayer();
-        if (player == null || !player.isOnline()) {
+        if (player == null) {
             return;
         }
         final java.util.UUID playerId = player.getUniqueId();
@@ -521,8 +583,9 @@ public class PlayerWrapper {
         if (toSave.isEmpty()) {
             return;
         }
+        final long generation = recentWriteVersion.incrementAndGet();
         com.huidu.musicboxplus.common.utils.AsyncTaskManager.runAsync(
-                () -> saveRecentSongsSync(playerId, toSave));
+                () -> saveRecentSongsSync(playerId, toSave, generation));
     }
 
     public MusicBoxSong getRecentSong() {
@@ -568,7 +631,19 @@ public class PlayerWrapper {
     }
 
     public void clearRecentSongs() {
+        this.recentLoadVersion.incrementAndGet();
+        long generation = this.recentWriteVersion.incrementAndGet();
         this.recentSongs.clear();
+        this.recentSongsChangedBeforeLoad = false;
+        synchronized (recentSaveLock) {
+            com.huidu.musicboxplus.common.utils.scheduler.MbTask recentTask = this.recentSaveTask;
+            this.recentSaveTask = null;
+            this.recentSaveSnapshot = null;
+            if (recentTask != null) {
+                recentTask.cancel();
+            }
+        }
+        this.markRecentSongsLoaded();
         Player player = getPlayer();
         if (player == null) {
             return;
@@ -576,7 +651,11 @@ public class PlayerWrapper {
         final java.util.UUID playerId = player.getUniqueId();
         com.huidu.musicboxplus.common.utils.AsyncTaskManager.runAsync(() -> {
             try {
-                DatabaseLoader.getBase().clearRecentSongs(playerId);
+                synchronized (recentWriteLock) {
+                    if (generation == recentWriteVersion.get()) {
+                        DatabaseLoader.getBase().clearRecentSongs(playerId);
+                    }
+                }
             } catch (Exception e) {
                 RuntimeDatabaseUtils.logFailure("clear recent songs", e);
             }
@@ -584,7 +663,7 @@ public class PlayerWrapper {
     }
 
     public void startSpeaker(IPlayList playList) {
-        this.playRequestVersion.incrementAndGet();
+        this.invalidatePendingPlayRequests();
         this.startSpeakerInternal(playList);
     }
 
@@ -594,7 +673,7 @@ public class PlayerWrapper {
     }
 
     public void startRadio(IPlayList playList) {
-        this.playRequestVersion.incrementAndGet();
+        this.invalidatePendingPlayRequests();
         this.startRadioInternal(playList);
     }
 
@@ -614,16 +693,13 @@ public class PlayerWrapper {
         float min = speedConfig.getMinSpeed();
         float max = speedConfig.getMaxSpeed();
         float normalized = Math.max(min, Math.min(max, playbackSpeedMultiplier));
-        boolean wasPaused = this.activePlayer != null && this.activePlayer.isPaused();
-        int tick = this.activePlayer != null ? this.activePlayer.getTick() : -1;
-        IPlayList playList = this.activePlayer != null ? this.activePlayer.getPlayList() : null;
         this.playbackSpeedMultiplier = normalized;
         this.refreshBossBarTitle();
-        if (playList != null) {
-            this.restartPlayback(playList, tick);
-            if (wasPaused && this.activePlayer != null) {
-                this.activePlayer.pause();
-            }
+        PlayerSongPlayer current = this.activePlayer;
+        if (current instanceof com.huidu.musicboxplus.core.player.AbstractEnginePlayer engine
+                && current.getMusicBoxModel() instanceof com.huidu.musicboxplus.core.player.models.MusicBoxSongPlayerModel model) {
+            model.setPlaybackSpeedMultiplier(normalized);
+            engine.setPlaybackSpeed(normalized);
         }
     }
 
@@ -632,8 +708,14 @@ public class PlayerWrapper {
     }
 
     public synchronized void destroyActivePlayer() {
-        this.playRequestVersion.incrementAndGet();
+        this.invalidatePendingPlayRequests();
         this.destroyActivePlayerInternal();
+    }
+
+    /** Invalidates a play request that is delayed or waiting for an async song compile. */
+    public boolean invalidatePendingPlayRequests() {
+        playRequestVersion.incrementAndGet();
+        return pendingRequest.getAndSet(0L) != 0L;
     }
 
     private synchronized void destroyActivePlayerInternal() {
@@ -750,7 +832,7 @@ public class PlayerWrapper {
     }
 
     public void play(SongContainer container, Runnable afterStart) {
-        this.play(ListPlaylist.fromContainer(container, false, false), -1, afterStart);
+        this.play(ListPlaylist.fromContainer(container, false, true), -1, afterStart);
     }
 
     public void nullActivePlayer(MusicBoxSongPlayer playerModel) {

@@ -5,6 +5,7 @@ import com.huidu.musicboxplus.module.gui.minecraft.MenuClick;
 
 import com.huidu.musicboxplus.common.config.GUIConfigManager;
 import com.huidu.musicboxplus.common.lang.Lang;
+import com.huidu.musicboxplus.common.utils.AsyncTaskManager;
 import com.huidu.musicboxplus.common.utils.EconomyUtils;
 import com.huidu.musicboxplus.common.utils.ItemUtils;
 import com.huidu.musicboxplus.common.utils.MessageUtils;
@@ -14,6 +15,10 @@ import com.huidu.musicboxplus.module.edit.PlayerMusicDiscHelper;
 import com.huidu.musicboxplus.module.edit.PlayerMusicManager;
 import com.huidu.musicboxplus.module.edit.publish.PublishedMusic;
 import com.huidu.musicboxplus.module.edit.publish.PublishedMusicManager;
+import com.huidu.musicboxplus.module.edit.publish.PurchaseJournal.Phase;
+import com.huidu.musicboxplus.module.edit.publish.PurchaseJournal.Transaction;
+import com.huidu.musicboxplus.common.utils.scheduler.Scheduler;
+import com.huidu.musicboxplus.MusicBox;
 import org.bukkit.Bukkit;
 import org.bukkit.Sound;
 import org.bukkit.entity.Player;
@@ -93,15 +98,15 @@ public class PurchaseConfirmGUI implements Menu {
 
             List<String> lore = new ArrayList<>();
             for (String line : priceConfig.getLore()) {
-                lore.add(line.replace("{price}", String.format("%.0f", price))
-                        .replace("{balance}", String.format("%.2f", balance))
-                        .replace("{originalPrice}", String.format("%.0f", published.getPrice()))
+                lore.add(line.replace("{price}", EconomyUtils.formatAmount(price))
+                        .replace("{balance}", EconomyUtils.formatAmount(balance))
+                        .replace("{originalPrice}", EconomyUtils.formatAmount(published.getPrice()))
                         .replace("{priceColor}", priceColor)
                         .replace("{balanceColor}", balanceColor)
                         .replace("{canAfford}", canAffordText));
             }
-            String name = priceConfig.getName().replace("{price}", String.format("%.0f", price))
-                    .replace("{originalPrice}", String.format("%.0f", published.getPrice()))
+            String name = priceConfig.getName().replace("{price}", EconomyUtils.formatAmount(price))
+                    .replace("{originalPrice}", EconomyUtils.formatAmount(published.getPrice()))
                     .replace("{priceColor}", priceColor);
             ItemStack priceItem = ItemUtils.createStack(priceConfig.getMaterial(), name, lore, priceConfig.getCustomModelData(), priceConfig.getItemModel(), priceConfig.getCraftEngineItem());
             inventory.setItem(priceSlot, priceItem);
@@ -119,7 +124,7 @@ public class PurchaseConfirmGUI implements Menu {
                     double need = Math.max(0D, price - balance);
                     List<String> lore = new ArrayList<>();
                     for (String line : noMoneyConfig.getLore()) {
-                        lore.add(line.replace("{need}", String.format("%.0f", need)));
+                        lore.add(line.replace("{need}", EconomyUtils.formatAmount(need)));
                     }
                     ItemStack noMoneyItem = ItemUtils.createStack(noMoneyConfig.getMaterial(), noMoneyConfig.getName(), lore, noMoneyConfig.getCustomModelData(), noMoneyConfig.getItemModel(), noMoneyConfig.getCraftEngineItem());
                     inventory.setItem(confirmSlot, noMoneyItem);
@@ -175,37 +180,11 @@ public class PurchaseConfirmGUI implements Menu {
                 updateInventory();
                 return;
             }
-            PublishedMusicManager.PurchaseResult result = PublishedMusicManager.getInstance()
-                    .purchaseMusic(published.getUniqueId(), player, paidPrice);
-            switch (result) {
+            PublishedMusicManager manager = PublishedMusicManager.getInstance();
+            var attempt = manager.purchaseMusic(published.getUniqueId(), player, paidPrice);
+            switch (attempt.result()) {
                 case SUCCESS:
-                    asyncInProgress = true;
-                    savePurchasedMusic(purchasedMusic -> {
-                        purchasing = false;
-                        if (!player.isOnline()) {
-                            // Refund rather than deliver: addItem on a disconnected Player writes
-                            // into an inventory that is never saved, and giveDisc would still
-                            // report success, so the buyer would be charged for nothing.
-                            refundAndForgetCopy(purchasedMusic, paidPrice);
-                            return;
-                        }
-                        if (PublishedMusicManager.getInstance().recordSuccessfulPurchase(published.getUniqueId(), player, paidPrice)) {
-                            if (PlayerMusicDiscHelper.giveDisc(player, purchasedMusic, published)) {
-                                PublishedMusicManager.getInstance().rollbackRecordedPurchase(published.getUniqueId(), paidPrice);
-                                refundAndForgetCopy(purchasedMusic, paidPrice);
-                                MessageUtils.send(player, Lang.OPERATION_FAILED);
-                                return;
-                            }
-                            completePurchase(Lang.PURCHASE_SUCCESS_MSG);
-                        } else {
-                            refundAndForgetCopy(purchasedMusic, paidPrice);
-                            MessageUtils.send(player, Lang.PURCHASE_PAYMENT_FAILED);
-                        }
-                    }, purchasedMusic -> {
-                        purchasing = false;
-                        refundAndForgetCopy(purchasedMusic, paidPrice);
-                        MessageUtils.send(player, Lang.PURCHASE_SAVE_FAILED);
-                    });
+                    asyncInProgress = beginPaidPurchase(manager, attempt.transaction());
                     break;
                 case AUTHOR_CLAIM:
                     PlayerMusic originalMusic = getOriginalOwnMusic();
@@ -253,7 +232,11 @@ public class PurchaseConfirmGUI implements Menu {
                     MessageUtils.send(player, Lang.PURCHASE_NO_MONEY);
                     break;
                 case PAYMENT_FAILED:
-                    MessageUtils.send(player, Lang.PURCHASE_PAYMENT_FAILED);
+                    if (attempt.transaction() == null) {
+                        MessageUtils.send(player, Lang.PURCHASE_PAYMENT_FAILED);
+                    } else {
+                        showPurchaseReview(attempt.transaction());
+                    }
                     break;
             }
         } finally {
@@ -309,23 +292,113 @@ public class PurchaseConfirmGUI implements Menu {
         });
     }
 
-    // Refunds the buyer and withdraws the song copy this purchase created.
-    //
-    // The copy is cached and queued for persistence before the write is attempted, so a refund that
-    // only returns money would leave a playable, editable song in the buyer's library -- and the
-    // pending save would still flush it to the database once storage recovered. Discarding locally
-    // first is what makes the refund actually undo the purchase; the async delete then removes any
-    // row an earlier attempt may have committed.
-    private void refundAndForgetCopy(PlayerMusic purchasedMusic, double paidPrice) {
-        PlayerMusicManager.getInstance().discardUnsavedMusic(purchasedMusic.getUniqueId());
-        EconomyUtils.depositPlayer(player, paidPrice);
-        PlayerMusicManager.getInstance().deleteMusicAsync(purchasedMusic.getUniqueId());
+    private boolean beginPaidPurchase(PublishedMusicManager manager, Transaction transaction) {
+        PlayerMusic copy;
+        try {
+            copy = published.toPlayerMusic(player.getName(), player.getUniqueId());
+        } catch (RuntimeException failure) {
+            MusicBox.getInstance().getLogger().log(java.util.logging.Level.WARNING,
+                    "Could not create copy for purchase " + transaction.id(), failure);
+            refund(manager, transaction);
+            return false;
+        }
+
+        Transaction purchase = transaction.withCopy(copy.getUniqueId());
+        if (!manager.writePurchase(purchase)) {
+            refund(manager, transaction);
+            return false;
+        }
+
+        PlayerMusicManager library = PlayerMusicManager.getInstance();
+        library.saveMusicAsync(copy).whenComplete((saved, failure) -> {
+            if (MusicBox.getInstance().isShuttingDown()) {
+                return;
+            }
+            Runnable offline = () -> {
+                library.discardUnsavedMusic(copy.getUniqueId());
+                library.deleteMusicAsync(copy.getUniqueId()).whenComplete((deleted, deletionFailure) ->
+                        manager.deferRefund(purchase));
+            };
+            Scheduler.entity(player, () -> {
+                if (!Boolean.TRUE.equals(saved) || failure != null) {
+                    discardAndRefund(manager, library, copy, purchase);
+                    return;
+                }
+                if (PlayerMusicDiscHelper.giveDisc(player, copy, published)) {
+                    discardAndRefund(manager, library, copy, purchase);
+                    return;
+                }
+                Transaction delivered = purchase.withPhase(Phase.DELIVERED);
+                if (!manager.writePurchase(delivered)) {
+                    purchasing = false;
+                    showPurchaseReview(delivered);
+                    return;
+                }
+                AsyncTaskManager.runAsync(() -> {
+                    boolean recorded = manager.recordSuccessfulPurchase(delivered);
+                    Scheduler.entity(player, () -> {
+                        purchasing = false;
+                        if (recorded) {
+                            completePurchase(Lang.PURCHASE_SUCCESS_MSG);
+                        } else {
+                            showPurchaseReview(delivered);
+                        }
+                    });
+                }, () -> Scheduler.entity(player, () -> {
+                    purchasing = false;
+                    showPurchaseReview(delivered);
+                }));
+            }, offline);
+        });
+        return true;
+    }
+
+    private void discardAndRefund(PublishedMusicManager manager, PlayerMusicManager library,
+                                  PlayerMusic copy, Transaction transaction) {
+        library.discardUnsavedMusic(copy.getUniqueId());
+        library.deleteMusicAsync(copy.getUniqueId()).whenComplete((deleted, failure) -> {
+            if (failure != null || !Boolean.TRUE.equals(deleted)) {
+                manager.deferRefund(transaction);
+                Scheduler.entity(player, () -> {
+                    purchasing = false;
+                    showPurchaseReview(transaction);
+                }, () -> purchasing = false);
+                return;
+            }
+            Scheduler.entity(player, () -> {
+                try {
+                    refund(manager, transaction);
+                } finally {
+                    purchasing = false;
+                }
+            }, () -> {
+                purchasing = false;
+                manager.deferRefund(transaction);
+            });
+        });
+    }
+
+    private void refund(PublishedMusicManager manager, Transaction transaction) {
+        boolean refunded = manager.refundPurchase(transaction, player);
+        if (player.isOnline()) {
+            if (refunded) {
+                MessageUtils.send(player, Lang.PURCHASE_REFUNDED);
+            } else {
+                showPurchaseReview(transaction);
+            }
+        }
+    }
+
+    private void showPurchaseReview(Transaction transaction) {
+        MessageUtils.send(player, Lang.PURCHASE_REVIEW_REQUIRED, "{id}", transaction.id().toString());
     }
 
     private void completePurchase(Lang message) {
         MessageUtils.send(player, message, "{name}", published.getName());
         player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 0.5f, 1.0f);
-        player.closeInventory();
+        if (player.getOpenInventory().getTopInventory() == inventory) {
+            player.closeInventory();
+        }
     }
 
     public void open() {

@@ -40,6 +40,10 @@ public final class PlaybackSetup {
     // Only a genuinely cold song takes the slow path, and then start is handed to dispatcher so it
     // lands back on a thread allowed to touch the world.
     public static void whenReady(IPlayList list, Consumer<Runnable> dispatcher, Runnable start) {
+        whenReady(list, dispatcher, start, null);
+    }
+
+    public static void whenReady(IPlayList list, Consumer<Runnable> dispatcher, Runnable start, Runnable onFailure) {
         MusicBoxSong current = list != null ? (MusicBoxSong) list.getCurrent() : null;
         if (current == null || current.isCompiled() || dispatcher == null) {
             start.run();
@@ -53,7 +57,7 @@ public final class PlaybackSetup {
                 // arrangement by staying silent, and the block or disc behind it keeps working.
             }
             dispatcher.accept(start);
-        });
+        }, onFailure);
     }
 
     // Builds the current song's arrangement on the CALLING thread. Only for callers that are

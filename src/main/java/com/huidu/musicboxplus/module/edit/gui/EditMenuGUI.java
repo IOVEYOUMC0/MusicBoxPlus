@@ -238,7 +238,7 @@ public class EditMenuGUI implements Menu {
                                     "{notes}", String.valueOf(result.music().getNoteCount()),
                                     "{bpm}", String.valueOf(result.music().getBpm()),
                                     "{subdivision}", String.valueOf(result.music().getBeatSubdivision()));
-                            sendImportWarnings(result);
+                            result.sendWarnings(player);
                             MusicEditListener.enterEditMode(player, result.music());
                         });
                     } catch (Exception e) {
@@ -299,17 +299,6 @@ public class EditMenuGUI implements Menu {
 
     public void open() {
         com.huidu.musicboxplus.common.utils.scheduler.Scheduler.entityNow(player, () -> player.openInventory(inventory));
-    }
-
-    private void sendImportWarnings(ImportResult result) {
-        if (result.warnings() == null || result.warnings().isEmpty()) {
-            return;
-        }
-        for (String warning : result.warnings()) {
-            if ("tempo_changes_collapsed".equals(warning)) {
-                MessageUtils.send(player, Lang.IMPORT_WARNING_TEMPO_CHANGES);
-            }
-        }
     }
 
     @Override

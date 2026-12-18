@@ -3,6 +3,8 @@ package com.huidu.musicboxplus.module.gui.song;
 import com.huidu.musicboxplus.api.player.IPlayList;
 import com.huidu.musicboxplus.api.song.MusicBoxSong;
 import com.huidu.musicboxplus.common.config.GUIConfigManager;
+import com.huidu.musicboxplus.common.lang.Lang;
+import com.huidu.musicboxplus.core.player.playlist.QueuedPlaylist;
 import com.huidu.musicboxplus.core.playback.SongUtils;
 import com.huidu.musicboxplus.module.gui.layout.LayoutParser;
 import com.huidu.musicboxplus.module.gui.minecraft.GUI;
@@ -26,7 +28,8 @@ final class ControlPanelSongListRenderer {
         GUIConfigManager configManager,
         IPlayList list,
         boolean canSwitch,
-        Consumer<MusicBoxSong> onSelect
+        Consumer<MusicBoxSong> onSelect,
+        Runnable onQueueChanged
     ) {
         if (list == null || list.getCurrent() == null) {
             GUIConfig guiConfig = configManager.getGUIConfig("control-panel");
@@ -45,6 +48,8 @@ final class ControlPanelSongListRenderer {
         Collections.reverse(prev);
         List<? extends MusicBoxSong> next = list.getNextSongs(4);
         MusicBoxSong currentSong = list.getCurrent();
+        QueuedPlaylist queue = list instanceof QueuedPlaylist pendingQueue ? pendingQueue : null;
+        List<MusicBoxSong> pending = queue == null ? List.of() : queue.pending();
         GUIConfig guiConfig = configManager.getGUIConfig("control-panel");
         ButtonMappingConfig mapping = guiConfig.getButtonMapping();
         List<Integer> songSlots = layoutParser.getSlotsForChar(mapping.getSongList());
@@ -70,7 +75,20 @@ final class ControlPanelSongListRenderer {
             int index = i + midIndex + 1;
             if (index < songSlots.size()) {
                 MusicBoxSong song = next.get(i);
-                addDiscItem(gui, songSlots.get(index), song, false, list.getSongNum(song), canSwitch, onSelect);
+                if (queue != null && i < pending.size() && canSwitch) {
+                    int queueIndex = i;
+                    ItemStack item = song.getSongStack(null, SongUtils.getSongName(-1, song, false),
+                            List.of(Lang.QUEUE_REMOVE_HINT.toString()), false);
+                    gui.addItem(songSlots.get(index), item, new ClickAction(event -> onSelect.accept(song), event -> {
+                        boolean changed = event.isShiftClick()
+                                ? queue.moveToFront(queueIndex, song) : queue.remove(queueIndex, song);
+                        if (changed) {
+                            onQueueChanged.run();
+                        }
+                    }));
+                } else {
+                    addDiscItem(gui, songSlots.get(index), song, false, list.getSongNum(song), canSwitch, onSelect);
+                }
             }
         }
     }

@@ -25,6 +25,7 @@ import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.*;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 // Block player driven by a sign, with redstone control on its side pins.
@@ -209,14 +210,21 @@ extends AbstractBlockPlayer {
     }
 
     public static void createSignWithOwner(Sign sign, @Nullable UUID ownerUuid) {
-        SignPlayer existingPlayer = AbstractBlockPlayer.findByLocation(sign.getLocation());
+        createSignWithOwner(sign, ownerUuid, null, null);
+    }
+
+    public static void createSignWithOwner(Sign sign, @Nullable UUID ownerUuid, @Nullable Integer resumeSong,
+                                           @Nullable Consumer<SignPlayer> onRestore) {
+        AbstractBlockPlayer existingPlayer = AbstractBlockPlayer.findByLocation(sign.getLocation());
         if (existingPlayer != null && !existingPlayer.isDestroyed()) {
             return;
         }
         int range = SignUtils.parseSignRange(sign);
         SignPlaylistUtils.parseSignPlaylistAsync(sign).thenAccept(optionalPlaylist -> optionalPlaylist.ifPresent(list -> {
             com.huidu.musicboxplus.common.utils.AsyncTaskManager.runAsync(() -> {
-                Integer savedSongHash = DatabaseLoader.getBase().getSignSong(sign.getLocation());
+                // Choose the live snapshot before compiling. A later playlist change would leave
+                // the player using the arrangement of the old database selection.
+                Integer savedSongHash = resumeSong != null ? resumeSong : DatabaseLoader.getBase().getSignSong(sign.getLocation());
                 if (savedSongHash != null) {
                     MusicBoxSongManager.findSongByHash(savedSongHash).ifPresent(list::setSong);
                 }
@@ -225,7 +233,15 @@ extends AbstractBlockPlayer {
                 com.huidu.musicboxplus.core.player.PlaybackSetup.warm(list);
                 // Sign creation touches the sign block -> run on the block's region.
                 Scheduler.region(sign.getLocation(), () -> {
+                    AbstractBlockPlayer current = AbstractBlockPlayer.findByLocation(sign.getLocation());
+                    if (current != null && !current.isDestroyed()) {
+                        return;
+                    }
                     SignPlayer newPlayer = new SignPlayer(list, range, sign, ownerUuid);
+                    if (onRestore != null) {
+                        onRestore.accept(newPlayer);
+                        return;
+                    }
                     if (ownerUuid != null) {
                         Player player = Bukkit.getPlayer(ownerUuid);
                         if (player != null) {

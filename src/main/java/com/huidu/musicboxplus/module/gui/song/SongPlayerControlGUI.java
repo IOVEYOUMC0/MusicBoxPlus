@@ -194,6 +194,12 @@ public class SongPlayerControlGUI implements PlayerControlGUI {
         if (player.stop()) {
             return;
         }
+        if (player instanceof PlayerSongPlayer) {
+            PlayerWrapper wrapper = GUIActions.playerWrapperOf(player);
+            if (wrapper != null) {
+                wrapper.invalidatePendingPlayRequests();
+            }
+        }
         this.stopUpdateTask();
         player.destroy(DestroyReason.MANUAL_STOP);
         p.closeInventory();
@@ -260,23 +266,14 @@ public class SongPlayerControlGUI implements PlayerControlGUI {
         MusicBoxSongPlayer musicPlayer = this.getCurrentMusicPlayer();
         if (musicPlayer instanceof AbstractBlockPlayer) {
             AbstractBlockPlayer blockPlayer = (AbstractBlockPlayer) musicPlayer;
-            blockPlayer.setStoredPlaybackSpeedMultiplier(blockPlayer.getMusicBoxModel().getPlaybackSpeedMultiplier() + delta);
-            int currentTick = blockPlayer.getTick();
-            boolean wasPlaying = blockPlayer.isPlaying();
             Location location = blockPlayer.getLocation();
             if (location == null) {
                 return;
             }
-            // createNextPlayer builds a new block player (block state access) -> run on the
-            // block's region, then hop the GUI refresh back to the viewer's region.
             Scheduler.region(location, () -> {
-                blockPlayer.getMusicBoxModel().createNextPlayer();
-                AbstractBlockPlayer newPlayer = AbstractBlockPlayer.findByLocation(location);
-                if (newPlayer != null && !newPlayer.isDestroyed()) {
-                    newPlayer.setTick(currentTick);
-                    if (!wasPlaying) {
-                        newPlayer.pause();
-                    }
+                if (!blockPlayer.isDestroyed()) {
+                    blockPlayer.setStoredPlaybackSpeedMultiplier(
+                            blockPlayer.getMusicBoxModel().getPlaybackSpeedMultiplier() + delta);
                     if (this.viewer != null) {
                         Scheduler.entity(this.viewer, this::refresh);
                     }
@@ -291,24 +288,6 @@ public class SongPlayerControlGUI implements PlayerControlGUI {
                 this.refresh();
             }
         }
-    }
-
-    private float getEffectivePlaybackSpeed(MusicBoxSongPlayer musicPlayer) {
-        if (musicPlayer == null || musicPlayer.getMusicBoxSong() == null) {
-            return 1.0f;
-        }
-        float speed = ((com.huidu.musicboxplus.core.song.MusicBoxSong) musicPlayer.getMusicBoxSong()).getSpeed();
-        if (musicPlayer instanceof AbstractBlockPlayer) {
-            speed *= musicPlayer.getMusicBoxModel().getPlaybackSpeedMultiplier();
-            return Math.max(0.1f, speed);
-        }
-        if (musicPlayer instanceof PlayerSongPlayer) {
-            PlayerWrapper wrapper = GUIActions.playerWrapperOf(musicPlayer);
-            if (wrapper != null) {
-                speed *= wrapper.getPlaybackSpeedMultiplier();
-            }
-        }
-        return Math.max(0.1f, speed);
     }
 
     private void startUpdateTask() {
@@ -425,7 +404,8 @@ public class SongPlayerControlGUI implements PlayerControlGUI {
             this.configManager,
             list,
             this.canSwitchSong(),
-            this::switchToSong
+            this::switchToSong,
+            this::refresh
         );
     }
 
@@ -561,7 +541,6 @@ public class SongPlayerControlGUI implements PlayerControlGUI {
             musicPlayer,
             context,
             this.canSwitchSong(musicPlayer),
-            this.getEffectivePlaybackSpeed(musicPlayer),
             // Lazy: only the rare vanilla-record path (no progress seek) needs this fallback item,
             // so don't build an ItemStack + meta + lore on every ~2/s refresh of the common path.
             () -> this.getConfiguredControlButton(

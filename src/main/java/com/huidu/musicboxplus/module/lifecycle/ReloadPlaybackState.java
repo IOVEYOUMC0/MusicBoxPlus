@@ -8,6 +8,7 @@ import com.huidu.musicboxplus.api.player.loop.LoopMode;
 import com.huidu.musicboxplus.core.playback.PlayerWrapper;
 import com.huidu.musicboxplus.core.player.AbstractBlockPlayer;
 import com.huidu.musicboxplus.core.player.playlist.ListPlaylist;
+import com.huidu.musicboxplus.core.player.playlist.QueuedPlaylist;
 import com.huidu.musicboxplus.core.player.playlist.SingletonPlayList;
 import com.huidu.musicboxplus.core.song.MusicBoxSong;
 import com.huidu.musicboxplus.core.song.MusicBoxSongManager;
@@ -173,14 +174,14 @@ public final class ReloadPlaybackState {
                 switch (blockSnapshot.type()) {
                     case SIGN:
                         if (state instanceof Sign sign && SignPlayer.isPlayerSign(sign)) {
-                            SignPlayer.createSignWithOwner(sign, blockSnapshot.ownerUuid());
-                            restoreBlockPlayerStateLater(location, blockSnapshot);
+                            SignPlayer.createSignWithOwner(sign, blockSnapshot.ownerUuid(),
+                                    blockSnapshot.songHash() == -1 ? null : blockSnapshot.songHash(),
+                                    restored -> restoreBlockPlayerState(restored, blockSnapshot));
                         }
                         break;
                     case JUKEBOX:
                         if (state instanceof Jukebox jukebox) {
-                            JukeboxPlayer.createNew(jukebox);
-                            restoreBlockPlayerStateLater(location, blockSnapshot);
+                            JukeboxPlayer.createNew(jukebox, restored -> restoreBlockPlayerState(restored, blockSnapshot));
                         }
                         break;
                     default:
@@ -209,10 +210,13 @@ public final class ReloadPlaybackState {
                         wrapper.switchMode();
                     }
                     wrapper.setPlaybackSpeedMultiplier(playerSnapshot.speed());
-                    wrapper.play(playlist, playerSnapshot.tick());
-                    if (playerSnapshot.paused() && wrapper.getActivePlayer() != null) {
-                        wrapper.getActivePlayer().pause();
-                    }
+                    int tick = restoredTick(playerSnapshot.playlist().playingHash(),
+                            playlist.getCurrent().getHash(), playerSnapshot.tick());
+                    wrapper.play(playlist, tick, () -> {
+                        if (playerSnapshot.paused() && wrapper.getActivePlayer() != null) {
+                            wrapper.getActivePlayer().pause();
+                        }
+                    });
                 });
             });
         }
@@ -221,6 +225,14 @@ public final class ReloadPlaybackState {
     private PlayerPlaylistSnapshot snapshotPlayerPlaylist(IPlayList playList) {
         if (playList == null || playList.getCurrent() == null) {
             return null;
+        }
+        if (playList instanceof QueuedPlaylist queue) {
+            PlayerPlaylistSnapshot source = snapshotPlayerPlaylist(queue.source());
+            if (source != null) {
+                return new PlayerPlaylistSnapshot(source.type(), source.songHashes(), source.currentIndex(),
+                        source.hasEnd(), queue.pending().stream().map(song -> song.getHash()).toList(),
+                        queue.queuedCurrent() == null ? null : queue.queuedCurrent().getHash());
+            }
         }
         if (playList instanceof SingletonPlayList singletonPlayList) {
             return new PlayerPlaylistSnapshot(
@@ -258,13 +270,44 @@ public final class ReloadPlaybackState {
         if (songs.isEmpty()) {
             return Optional.empty();
         }
+        IPlayList source;
         if (snapshot.type() == PlayerPlaylistType.LIST && songs.size() > 1) {
             ListPlaylist playlist = new ListPlaylist(songs, snapshot.hasEnd());
-            int index = Math.max(0, Math.min(snapshot.currentIndex(), songs.size() - 1));
-            playlist.setSong(songs.get(index));
-            return Optional.of(playlist);
+            List<Integer> restoredHashes = songs.stream().map(MusicBoxSong::getHash).toList();
+            int index = chooseRestoredPlaylistIndex(snapshot.songHashes(), snapshot.currentIndex(), restoredHashes);
+            for (int i = 0; i < index; i++) playlist.next();
+            source = playlist;
+        } else {
+            source = new SingletonPlayList(songs.get(0));
         }
-        return Optional.of(new SingletonPlayList(songs.get(0)));
+        if (snapshot.queued().isEmpty() && snapshot.queuedCurrent() == null) {
+            return Optional.of(source);
+        }
+        QueuedPlaylist queue = new QueuedPlaylist(source);
+        for (int hash : snapshot.queued()) {
+            MusicBoxSongManager.findSongByHash(hash).ifPresent(song -> queue.enqueue(song, false));
+        }
+        if (snapshot.queuedCurrent() != null) {
+            MusicBoxSongManager.findSongByHash(snapshot.queuedCurrent()).ifPresent(queue::restoreCurrent);
+        }
+        return Optional.of(queue);
+    }
+
+    static int restoredTick(int savedHash, int restoredHash, int lastTick) {
+        // seek() emits its argument on the next clock pulse. The saved tick has already played.
+        return savedHash == restoredHash ? Math.max(0, lastTick + 1) : 0;
+    }
+
+    static int chooseRestoredPlaylistIndex(List<Integer> original, int current, List<Integer> restored) {
+        // Restored is an ordered subsequence. Count surviving predecessors so duplicates retain
+        // their position. If the current song was removed this chooses the next one, or the last.
+        int index = 0;
+        for (int i = 0; i < Math.min(current, original.size()) && index < restored.size(); i++) {
+            if (original.get(i).equals(restored.get(index))) {
+                index++;
+            }
+        }
+        return Math.max(0, Math.min(index, restored.size() - 1));
     }
 
     private int getCurrentSongHash(AbstractBlockPlayer player) {
@@ -273,38 +316,17 @@ public final class ReloadPlaybackState {
             : -1;
     }
 
-    private void restoreBlockPlayerStateLater(Location location, BlockPlaybackSnapshot snapshot) {
-        restoreBlockPlayerStateLater(location, snapshot, 0);
-    }
-
-    // Retried because a cold song is compiled asynchronously: the player is constructed a few ticks
-    // after createNew() returns, and restoring before that used to lose the song, the position and
-    // now the paused state as well. A warm song is done on the first attempt.
-    private static final int RESTORE_ATTEMPTS = 8;
-
-    private void restoreBlockPlayerStateLater(Location location, BlockPlaybackSnapshot snapshot, int attempt) {
-        com.huidu.musicboxplus.common.utils.scheduler.Scheduler.regionLater(location, () -> {
-            AbstractBlockPlayer restored = AbstractBlockPlayer.findByLocation(location);
-            if (restored == null || restored.isDestroyed()) {
-                if (attempt + 1 < RESTORE_ATTEMPTS) {
-                    restoreBlockPlayerStateLater(location, snapshot, attempt + 1);
-                }
-                return;
-            }
-            if (snapshot.songHash() != -1) {
-                MusicBoxSongManager.findSongByHash(snapshot.songHash()).ifPresent(song -> restored.getPlayList().setSong(song));
-            }
-            if (snapshot.tick() > -1) {
-                restored.setTick(snapshot.tick());
-            }
-            // The reload destroyed a paused player and rebuilt it playing. Park it again, through
-            // pause() rather than setPlaying(false), so a listener that paused the disc from the
-            // control panel sees the same event path afterwards -- and so nothing downstream (a
-            // display plugin, for one) is left animating a silent jukebox.
-            if (snapshot.paused()) {
-                restored.pause();
-            }
-        }, 2L);
+    // Invoked by the factory on the block's region as soon as its arrangement is ready.
+    // A changed disc or removed playlist entry must start with its own playback state.
+    private void restoreBlockPlayerState(AbstractBlockPlayer restored, BlockPlaybackSnapshot snapshot) {
+        int current = getCurrentSongHash(restored);
+        if (current == -1 || current != snapshot.songHash() || restored.isDestroyed()) {
+            return;
+        }
+        restored.setTick(restoredTick(snapshot.songHash(), current, snapshot.tick()));
+        if (snapshot.paused()) {
+            restored.pause();
+        }
     }
 
     public record Snapshot(List<PlayerPlaybackSnapshot> playerSnapshots,
@@ -315,7 +337,16 @@ public final class ReloadPlaybackState {
                                           boolean speaker, boolean silent, LoopMode loopMode, float speed) {
     }
 
-    private record PlayerPlaylistSnapshot(PlayerPlaylistType type, List<Integer> songHashes, int currentIndex, boolean hasEnd) {
+    private record PlayerPlaylistSnapshot(PlayerPlaylistType type, List<Integer> songHashes, int currentIndex,
+                                          boolean hasEnd, List<Integer> queued, Integer queuedCurrent) {
+        int playingHash() {
+            return queuedCurrent != null ? queuedCurrent
+                    : songHashes.get(Math.max(0, Math.min(currentIndex, songHashes.size() - 1)));
+        }
+
+        private PlayerPlaylistSnapshot(PlayerPlaylistType type, List<Integer> songHashes, int currentIndex, boolean hasEnd) {
+            this(type, songHashes, currentIndex, hasEnd, List.of(), null);
+        }
     }
 
     // ownerUuid rides along because SignPlayer.isOwnerOrAdmin treats a null owner as "everyone

@@ -278,13 +278,15 @@ public class SongContainerGUI {
             List<String> extraLines = params.getExtraSongLore() != null ? params.getExtraSongLore().apply(data) : Collections.emptyList();
             boolean enchanted = playerSong != null && song.equals(playerSong);
             ItemStack stack = song.getSongStack(null, extraLines, enchanted);
-            ClickAction songAction = new ClickAction(() -> {
+            ClickAction songAction = new ClickAction(event -> {
                 if (params.getOnSongLeftClick() != null) {
                     params.getOnSongLeftClick().accept(this.wrapper, data);
                 }
-            }, () -> {
-                if (params.getOnSongRightClick() != null) {
-                    params.getOnSongRightClick().accept(this.wrapper, data);
+            }, event -> {
+                var action = event.isShiftClick() && params.onSongShiftRightClick != null
+                        ? params.onSongShiftRightClick : params.getOnSongRightClick();
+                if (action != null) {
+                    action.accept(this.wrapper, data);
                 }
             });
             if (updateMode) {
@@ -354,17 +356,20 @@ public class SongContainerGUI {
         @Nullable
         private final BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> onSongRightClick;
         @Nullable
+        private final BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> onSongShiftRightClick;
+        @Nullable
         private final Function<SongGUIData<FullSongContainer>, List<String>> extraContainerLore;
         @Nullable
         private final BiConsumer<PlayerWrapper, SongGUIData<FullSongContainer>> onContainerRightClick;
         @Nullable
         private final Predicate<MusicBoxSong> songFilter;
 
-        SongGUIParams(@Nullable Map<Character, BarButton> buttonMap, @Nullable Function<SongGUIData<MusicBoxSong>, List<String>> extraSongLore, @Nullable BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> onSongLeftClick, @Nullable BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> onSongRightClick, @Nullable Function<SongGUIData<FullSongContainer>, List<String>> extraContainerLore, @Nullable BiConsumer<PlayerWrapper, SongGUIData<FullSongContainer>> onContainerRightClick, @Nullable Predicate<MusicBoxSong> songFilter) {
+        SongGUIParams(@Nullable Map<Character, BarButton> buttonMap, @Nullable Function<SongGUIData<MusicBoxSong>, List<String>> extraSongLore, @Nullable BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> onSongLeftClick, @Nullable BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> onSongRightClick, @Nullable BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> onSongShiftRightClick, @Nullable Function<SongGUIData<FullSongContainer>, List<String>> extraContainerLore, @Nullable BiConsumer<PlayerWrapper, SongGUIData<FullSongContainer>> onContainerRightClick, @Nullable Predicate<MusicBoxSong> songFilter) {
             this.buttonMap = buttonMap;
             this.extraSongLore = extraSongLore;
             this.onSongLeftClick = onSongLeftClick;
             this.onSongRightClick = onSongRightClick;
+            this.onSongShiftRightClick = onSongShiftRightClick;
             this.extraContainerLore = extraContainerLore;
             this.onContainerRightClick = onContainerRightClick;
             this.songFilter = songFilter;
@@ -395,6 +400,11 @@ public class SongContainerGUI {
         }
 
         @Nullable
+        public BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> getOnSongShiftRightClick() {
+            return this.onSongShiftRightClick;
+        }
+
+        @Nullable
         public Function<SongGUIData<FullSongContainer>, List<String>> getExtraContainerLore() {
             return this.extraContainerLore;
         }
@@ -414,6 +424,7 @@ public class SongContainerGUI {
             private Function<SongGUIData<MusicBoxSong>, List<String>> extraSongLore;
             private BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> onSongLeftClick;
             private BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> onSongRightClick;
+            private BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> onSongShiftRightClick;
             private Function<SongGUIData<FullSongContainer>, List<String>> extraContainerLore;
             private BiConsumer<PlayerWrapper, SongGUIData<FullSongContainer>> onContainerRightClick;
             private Predicate<MusicBoxSong> songFilter;
@@ -441,6 +452,12 @@ public class SongContainerGUI {
                 return this;
             }
 
+            public SongGUIParamsBuilder onSongShiftRightClick(
+                    @Nullable BiConsumer<PlayerWrapper, SongGUIData<MusicBoxSong>> action) {
+                this.onSongShiftRightClick = action;
+                return this;
+            }
+
             public SongGUIParamsBuilder extraContainerLore(@Nullable Function<SongGUIData<FullSongContainer>, List<String>> extraContainerLore) {
                 this.extraContainerLore = extraContainerLore;
                 return this;
@@ -457,7 +474,7 @@ public class SongContainerGUI {
             }
 
             public SongGUIParams build() {
-                return new SongGUIParams(this.buttonMap, this.extraSongLore, this.onSongLeftClick, this.onSongRightClick, this.extraContainerLore, this.onContainerRightClick, this.songFilter);
+                return new SongGUIParams(this.buttonMap, this.extraSongLore, this.onSongLeftClick, this.onSongRightClick, this.onSongShiftRightClick, this.extraContainerLore, this.onContainerRightClick, this.songFilter);
             }
 
             public String toString() {

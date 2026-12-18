@@ -25,7 +25,7 @@ class PlaybackClockTest {
         }
     }
 
-    private static final class Recorder implements PlaybackClock.Target {
+    private static class Recorder implements PlaybackClock.Target {
         final PlaybackCursor cursor;
         final List<Integer> ticks = new ArrayList<>();
         int finishedCalls;
@@ -42,14 +42,14 @@ class PlaybackClockTest {
         }
 
         @Override
-        public void playTicks(int firstTick, int count) {
+        public void playTicks(long playbackVersion, int firstTick, int count) {
             for (int i = 0; i < count; i++) {
                 ticks.add(firstTick + i);
             }
         }
 
         @Override
-        public void songFinished() {
+        public void songFinished(long playbackVersion) {
             finishedCalls++;
         }
 
@@ -57,6 +57,40 @@ class PlaybackClockTest {
         public boolean alive() {
             return alive;
         }
+    }
+
+    @Test
+    void batchesDelayedByDispatchCannotSurviveSeekOrPauseAndResume() {
+        var raw = new com.huidu.musicboxplus.core.nbs.RawNbsSong(4, 16, 20, 1, "test", "", "", "",
+                1000, 4, false, 0, 0, List.of(), List.of(), List.of());
+        CompiledSong song = CompiledSong.compile(raw);
+        AtomicLong now = new AtomicLong();
+        PlaybackClock clock = new PlaybackClock(now::get, "test");
+        List<Runnable> scheduled = new ArrayList<>();
+        Recorder recorder = new Recorder(song, true) {
+            @Override
+            public void playTicks(long playbackVersion, int firstTick, int count) {
+                scheduled.add(() -> {
+                    if (cursor.playbackVersion() == playbackVersion) {
+                        super.playTicks(playbackVersion, firstTick, count);
+                    }
+                });
+            }
+        };
+        clock.register(recorder);
+        now.addAndGet(recorder.cursor.tickPeriodNanos());
+        clock.step();
+        recorder.cursor.seek(12);
+        now.addAndGet(recorder.cursor.tickPeriodNanos());
+        clock.step();
+        recorder.cursor.setPlaying(false);
+        recorder.cursor.setPlaying(true);
+        clock.register(recorder);
+        now.addAndGet(recorder.cursor.tickPeriodNanos());
+        clock.step();
+        assertEquals(3, scheduled.size());
+        scheduled.forEach(Runnable::run);
+        assertEquals(List.of(13), recorder.ticks);
     }
 
     @Test
@@ -214,12 +248,12 @@ class PlaybackClockTest {
             }
 
             @Override
-            public void playTicks(int firstTick, int count) {
+            public void playTicks(long playbackVersion, int firstTick, int count) {
                 throw new IllegalStateException("boom");
             }
 
             @Override
-            public void songFinished() {
+            public void songFinished(long playbackVersion) {
             }
 
             @Override

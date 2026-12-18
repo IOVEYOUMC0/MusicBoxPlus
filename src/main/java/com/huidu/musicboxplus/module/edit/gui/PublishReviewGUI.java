@@ -5,6 +5,7 @@ import com.huidu.musicboxplus.module.gui.minecraft.MenuClick;
 
 import com.huidu.musicboxplus.common.config.GUIConfigManager;
 import com.huidu.musicboxplus.common.lang.Lang;
+import com.huidu.musicboxplus.common.utils.EconomyUtils;
 import com.huidu.musicboxplus.common.utils.ItemUtils;
 import com.huidu.musicboxplus.common.utils.MessageUtils;
 import com.huidu.musicboxplus.common.utils.MiniMessageUtils;
@@ -76,7 +77,7 @@ public class PublishReviewGUI implements Menu {
             for (String line : reviewConfig.getLore()) {
                 lore.add(line.replace("{name}", music.getName())
                         .replace("{author}", music.getAuthor())
-                        .replace("{price}", String.format("%.0f", music.getPrice()))
+                        .replace("{price}", EconomyUtils.formatAmount(music.getPrice()))
                         .replace("{notes}", String.valueOf(music.getNoteCount())));
             }
             String name = reviewConfig.getName().replace("{name}", music.getName());

@@ -61,12 +61,14 @@ public final class CompiledSong {
     private final String author;
     private final int lengthTicks;
     private final float ticksPerSecond;
+    private final SongTiming timing;
     private final boolean stereo;
 
     private CompiledSong(int[] tickStart, byte[] instrument, byte[] key, byte[] velocity,
                          byte[] panning, short[] finePitch, byte[] layerVolume,
                          byte[] layerPanning, SongInstruments instruments, String title,
-                         String author, int lengthTicks, float ticksPerSecond, boolean stereo) {
+                         String author, int lengthTicks, float ticksPerSecond,
+                         SongTiming timing, boolean stereo) {
         this.tickStart = tickStart;
         this.instrument = instrument;
         this.key = key;
@@ -80,6 +82,7 @@ public final class CompiledSong {
         this.author = author;
         this.lengthTicks = lengthTicks;
         this.ticksPerSecond = ticksPerSecond;
+        this.timing = timing;
         this.stereo = stereo;
     }
 
@@ -114,6 +117,9 @@ public final class CompiledSong {
                 layerPanningByIndex[layer.index()] = layer.panning();
             }
         }
+
+        SongInstruments instruments = SongInstruments.of(raw, soundOverrides);
+        SongTiming timing = SongTiming.of(raw, instruments, maxTick);
 
         // Counting sort by tick: one pass to size each bucket, a prefix sum, then one pass to
         // place. Keeps compile linear and the result ordered without sorting note objects.
@@ -167,7 +173,8 @@ public final class CompiledSong {
                 // maxTick, not the header's lengthTicks: the scan above deliberately keeps notes
                 // that sit past the declared length, and PlaybackCursor stops at this value --
                 // passing the header value back would silently drop every note it just saved.
-                raw.author(), Math.max(0, maxTick), raw.ticksPerSecond(), stereo);
+                raw.author(), Math.max(0, maxTick), raw.ticksPerSecond(),
+                timing, stereo);
     }
 
     // Number of addressable ticks; valid ticks are 0..tickCount()-1.
@@ -238,6 +245,18 @@ public final class CompiledSong {
         return ticksPerSecond;
     }
 
+    public SongTiming timing() {
+        return timing;
+    }
+
+    public float ticksPerSecondAt(int tick) {
+        return timing.tempoAt(tick);
+    }
+
+    public int nextTempoChangeTick(int tick) {
+        return timing.nextChange(tick);
+    }
+
     // Whether any note or layer is panned off center. A song without stereo information can
     // skip the fake-stereo path and the extra packet it costs per note per listener.
     public boolean isStereo() {
@@ -251,7 +270,8 @@ public final class CompiledSong {
     // which dominate; object headers and the instrument name table are small and constant.
     public long approximateBytes() {
         return (long) tickStart.length * Integer.BYTES
-                + (long) instrument.length * BYTES_PER_NOTE;
+                + (long) instrument.length * BYTES_PER_NOTE
+                + timing.approximateBytes();
     }
 
 }
