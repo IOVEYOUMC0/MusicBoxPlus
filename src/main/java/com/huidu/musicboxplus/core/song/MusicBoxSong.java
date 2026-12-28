@@ -73,7 +73,7 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
         RawNbsSong song;
         try {
             byte[] data = SongIdentityRegistry.readFile(songFile.toPath());
-            song = NbsReader.readMetadata(data);
+            song = NbsReader.readTimingMetadata(data);
             this.source = SongIdentityRegistry.Source.of(hash, data);
         } catch (IOException e) {
             throw new SongNullException("Song can't be loaded: " + e.getMessage());
@@ -85,7 +85,7 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
                 FileUtils.getFilename(this.file.getName())));
         this.length = Math.max(1, song.lengthTicks());
         this.speed = song.ticksPerSecond();
-        this.timing = SongTiming.constant(length, speed);
+        this.timing = SongTiming.forCatalog(song);
         String time = StringUtils.toHumanTime(getDuration());
         this.hoverMap.put("{length}", time);
         this.hoverMap.put("{author}", Objects.requireNonNullElse(song.author(), ""));
@@ -385,8 +385,7 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
         if (compiled == null) {
             throw new SongNullException("Song can't be loaded");
         }
-        // Catalog scans read headers only. Keep just the small timeline after first compilation,
-        // so clearing the arrangement cache does not revert the reported length to header tempo.
+        // Keep the exact timeline if the source was edited after the last scan.
         timing = compiled.timing();
         hoverMap.put("{length}", StringUtils.toHumanTime(getDuration()));
         cachedBaseLore = null;

@@ -17,6 +17,13 @@ public final class SongTiming {
         return new SongTiming(length, new int[]{0}, new float[]{tempo});
     }
 
+    public static SongTiming forCatalog(RawNbsSong metadata) {
+        if (metadata.notes().isEmpty()) {
+            return constant(metadata.lengthTicks(), metadata.ticksPerSecond());
+        }
+        return of(metadata, SongInstruments.of(metadata), metadata.lengthTicks());
+    }
+
     public static SongTiming of(RawNbsSong raw, SongInstruments instruments, int length) {
         TreeMap<Integer, Float> changes = new TreeMap<>();
         changes.put(0, raw.ticksPerSecond());

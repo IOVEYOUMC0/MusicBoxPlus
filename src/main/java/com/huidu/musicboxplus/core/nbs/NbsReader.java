@@ -54,12 +54,12 @@ public final class NbsReader {
         Cursor c = new Cursor(data);
         Header h = readHeader(c);
 
-        List<RawNbsNote> notes = readNotes(c, h.version);
-        int lengthTicks = resolveLength(h, notes);
+        NoteScan scan = readNotes(c, h, false);
+        int lengthTicks = needsNoteWalk(h.version) ? scan.lastTick : h.lengthTicks;
         List<RawNbsLayer> layers = readLayers(c, h.version, h.songHeight);
         List<RawNbsCustomInstrument> instruments = readCustomInstruments(c);
 
-        return h.toSong(lengthTicks, List.copyOf(notes), List.copyOf(layers), List.copyOf(instruments));
+        return h.toSong(lengthTicks, List.copyOf(scan.notes), List.copyOf(layers), List.copyOf(instruments));
     }
 
     // How much of the file the metadata-only path will read before giving up and reading all of it.
@@ -109,8 +109,27 @@ public final class NbsReader {
         Cursor c = new Cursor(data);
         Header h = readHeader(c);
         // Only the versions that have no length in the header pay for the note walk.
-        int lengthTicks = needsNoteWalk(h.version) ? resolveLength(h, readNotes(c, h.version)) : h.lengthTicks;
+        int lengthTicks = needsNoteWalk(h.version) ? readNotes(c, h, true).lastTick : h.lengthTicks;
         return h.toSong(lengthTicks, List.of(), List.of(), List.of());
+    }
+
+    /**
+     * Catalog view for the playback timeline. Keeps only potential tempo markers,
+     * never the full arrangement. The last note may extend beyond the declared end.
+     * Use read() when the actual notes or layers are needed.
+     */
+    public static RawNbsSong readTimingMetadata(byte[] data) throws IOException {
+        checkDataSize(data);
+        Cursor c = new Cursor(data);
+        Header h = readHeader(c);
+        NoteScan scan = readNotes(c, h, true);
+        List<RawNbsCustomInstrument> instruments = List.of();
+        if (!scan.notes.isEmpty()) {
+            // Only the instrument table following the layers can identify tempo markers.
+            readLayers(c, h.version, h.songHeight);
+            instruments = readCustomInstruments(c);
+        }
+        return h.toSong(Math.max(h.lengthTicks, scan.lastTick), scan.notes, List.of(), instruments);
     }
 
     // Everything up to the note section. Shared by both entry points: they used to carry their own
@@ -127,7 +146,7 @@ public final class NbsReader {
             // The length field was only added in v3. v1/v2 have no such two bytes, and reading
             // them anyway shifts every later field, which shows up as string lengths in the
             // hundreds of millions and an outright parse failure. For those versions the length
-            // is derived from the last note's tick instead; see resolveLength.
+            // is derived from the last note's tick instead.
             h.lengthTicks = h.version >= 3 ? c.u16("lengthTicks") : 0;
         } else {
             h.version = 0;
@@ -166,10 +185,6 @@ public final class NbsReader {
         return version >= 1 && version <= 2;
     }
 
-    private static int resolveLength(Header h, List<RawNbsNote> notes) {
-        return needsNoteWalk(h.version) ? lastTick(notes) : h.lengthTicks;
-    }
-
     // Mutable while parsing, then frozen into the record. A plain field holder rather than a
     // constructor with sixteen positional arguments, which is how a header field ends up silently
     // swapped with its neighbour.
@@ -196,14 +211,14 @@ public final class NbsReader {
         }
     }
 
-    // Song length for v1/v2: absent from the header, so it is the tick of the last note.
-    private static int lastTick(List<RawNbsNote> notes) {
-        return notes.isEmpty() ? 0 : notes.get(notes.size() - 1).tick();
-    }
+    private record NoteScan(List<RawNbsNote> notes, int lastTick) {}
 
-    // Note section: outer loop steps by tick jumps, inner loop by layer jumps, each terminated by 0.
-    private static List<RawNbsNote> readNotes(Cursor c, int version) throws IOException {
+    // Outer loop steps by tick jumps, inner loop by layer jumps, each terminated by 0.
+    private static NoteScan readNotes(Cursor c, Header h, boolean timingOnly) throws IOException {
         List<RawNbsNote> notes = new ArrayList<>();
+        int version = h.version;
+        int count = 0;
+        int lastTick = 0;
         int tick = -1;
         while (true) {
             int tickJump = c.u16("tickJump");
@@ -237,13 +252,16 @@ public final class NbsReader {
                     panning = c.u8("notePanning");
                     finePitch = c.i16("noteFinePitch");   // the only signed field in the format
                 }
-                if (notes.size() >= MAX_NOTES) {
+                if (++count > MAX_NOTES) {
                     throw new IOException("NBS file has too many notes (max " + MAX_NOTES + ")");
                 }
-                notes.add(new RawNbsNote(tick, layer, instrument, key, velocity, panning, finePitch));
+                lastTick = tick;
+                if (!timingOnly || (instrument >= h.vanillaInstrumentCount && finePitch > 0)) {
+                    notes.add(new RawNbsNote(tick, layer, instrument, key, velocity, panning, finePitch));
+                }
             }
         }
-        return notes;
+        return new NoteScan(notes, lastTick);
     }
 
     private static void checkFileSize(Path file) throws IOException {
