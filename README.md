@@ -46,6 +46,9 @@ MusicBoxPlus is a full rewrite of [MusicBox](https://github.com/Spliterash/Music
 |---------|-------------|------------|
 | `/musicbox` | Open main music menu | `musicboxplus.use` |
 | `/musicbox play <song> [speaker\|radio\|silent\|unsilent]` | Play a song | `musicboxplus.use` |
+| `/musicbox favorite [list]` | Open favorites | `musicboxplus.use` |
+| `/musicbox favorite toggle [song]` | Add or remove a song. Omit the name for the current track. | `musicboxplus.use` |
+| `/musicbox resume [on\|off\|status]` | Enable, disable or check resume on reconnect | `musicboxplus.use` |
 | `/musicbox stop [player]` | Stop your own or another player's playback | `musicboxplus.stop` / `musicboxplus.stop.others` |
 | `/musicbox volume <0-100\|up\|down\|reset>` | Adjust volume | `musicboxplus.volume` |
 | `/musicbox speed <value>` | Adjust playback speed | `musicboxplus.speed` |
@@ -75,6 +78,15 @@ Catalog purchases prepare all discs before charging and attempt to refund any un
 Check `purchase-journal/catalog/` against the economy provider using the transaction ID.
 The `publish purchase` commands cover player listings only. A refund can be retried only for
 `REFUND_DUE` while the buyer is online.
+
+## Playback and previews
+
+- **NBS loops** are off by default. Set `nbsLoopEnabled: true` at the top level of `config.yml` and reload the config to honor the file’s loop point and count. Manual single-track repeat always starts from the beginning. Unlimited file loops give way to queued tracks, the next playlist entry and repeat-all.
+- **Favorites** can be toggled with Shift + left-click in the library and its search results. Right-click the playlist button to open favorites. Missing tracks stay hidden until their catalog keys return. Plugin backups include `favorites/<player UUID>.txt`.
+- **Shop previews** play privately for up to 15 seconds. Right-click a song in either shop to start, then right-click the same song again or close the menu to stop. Previews incur no charge and leave history untouched. Your personal playback pauses temporarily. Other listeners can still hear your speaker.
+- **Resume on reconnect** is off by default. Run `/musicbox resume on` to save catalog playback on logout. Rejoin within 24 hours to restore position, pause, speed, loops and queue in private mode. Your speaker preference stays saved. Stopping playback or running `/musicbox resume off` clears the saved session. When no track can be restored, the normal join auto-play settings apply.
+
+Snapshots retain up to 4096 playlist entries, prioritizing the current and following songs, plus up to 32 pending requests. Move the server’s player data when migrating servers. It holds resume preferences and snapshots and is outside the plugin backup.
 
 ## Permissions
 

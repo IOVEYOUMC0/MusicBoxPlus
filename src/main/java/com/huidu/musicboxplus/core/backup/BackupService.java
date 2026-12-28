@@ -185,6 +185,7 @@ public final class BackupService {
         collectTopLevelData(dataRoot, excludedBackupRoot, seen, localFiles, skipped);
         collectTree(dataRoot.resolve("lang"), dataRoot, excludedBackupRoot, seen, localFiles, skipped);
         collectTree(dataRoot.resolve("songs"), dataRoot, excludedBackupRoot, seen, localFiles, skipped);
+        collectTree(dataRoot.resolve("favorites"), dataRoot, excludedBackupRoot, seen, localFiles, skipped);
         collectTree(dataRoot.resolve("purchase-journal"), dataRoot, excludedBackupRoot, seen, localFiles, skipped);
 
         List<ArchiveFile> external = new ArrayList<>();

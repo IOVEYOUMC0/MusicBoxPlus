@@ -1,6 +1,7 @@
 package com.huidu.musicboxplus.core.player.loop;
 
 import com.huidu.musicboxplus.api.player.loop.LoopMode;
+import com.huidu.musicboxplus.core.engine.CompiledSong;
 
 // What happens when a song reaches its end.
 //
@@ -10,12 +11,15 @@ import com.huidu.musicboxplus.api.player.loop.LoopMode;
 // server.
 //
 // The order the cases are tried in is the behaviour, not an implementation detail:
-// repeat-one wins over advancing, advancing wins over wrapping, and a player that must outlive
-// its song wins over stopping.
+// manual repeat-one precedes the file's loop, advancing wins over wrapping, and a player
+// that must outlive its song wins over stopping.
 public enum SongEndAction {
 
     // Repeat-one: rewind to the start and keep playing the same song.
     REPLAY_CURRENT,
+
+    // Repeat only the part after the file's loop marker, skipping the intro.
+    REPLAY_NBS,
 
     // The playlist has another song; advance and hand over to a fresh player.
     ADVANCE_NEXT,
@@ -36,8 +40,19 @@ public enum SongEndAction {
     // apply and the remaining rules decide.
     public static SongEndAction decide(LoopMode mode, boolean hasNext, boolean canReplay,
                                        boolean persistentOnEnd) {
+        return decide(mode, hasNext, canReplay, persistentOnEnd, null, 0);
+    }
+
+    public static SongEndAction decide(LoopMode mode, boolean hasNext, boolean canReplay,
+                                       boolean persistentOnEnd, CompiledSong.Loop loop, int completed) {
         if (mode == LoopMode.SINGLE && canReplay) {
             return REPLAY_CURRENT;
+        }
+        if (canReplay && loop != null) {
+            // Never let an endless file prevent the next queued track or a playlist wrap.
+            if (loop.maxCount() == 0 ? !hasNext && mode != LoopMode.ALL : completed < loop.maxCount()) {
+                return REPLAY_NBS;
+            }
         }
         if (hasNext) {
             return ADVANCE_NEXT;

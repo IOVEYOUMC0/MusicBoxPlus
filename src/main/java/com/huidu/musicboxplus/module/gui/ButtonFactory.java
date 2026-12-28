@@ -8,6 +8,7 @@ import com.huidu.musicboxplus.common.utils.GUIUtils;
 import com.huidu.musicboxplus.common.utils.ItemUtils;
 import com.huidu.musicboxplus.core.playback.PlaybackContext;
 import com.huidu.musicboxplus.core.playback.PlayerWrapper;
+import com.huidu.musicboxplus.core.playback.ShopPreview;
 import com.huidu.musicboxplus.core.player.VolumeManager;
 import com.huidu.musicboxplus.api.player.loop.LoopMode;
 import com.huidu.musicboxplus.core.song.MusicBoxSong;
@@ -16,6 +17,7 @@ import com.huidu.musicboxplus.module.gui.minecraft.actions.ClickAction;
 import com.huidu.musicboxplus.module.gui.minecraft.actions.PlayerClickAction;
 import com.huidu.musicboxplus.module.gui.playlist.PlayListEditorGUI;
 import com.huidu.musicboxplus.module.gui.playlist.PlayListListGUI;
+import com.huidu.musicboxplus.module.gui.song.FavoriteSongs;
 import com.huidu.musicboxplus.module.gui.song.SongContainerGUI;
 import org.bukkit.Material;
 import org.bukkit.inventory.ItemStack;
@@ -244,7 +246,7 @@ public final class ButtonFactory {
                 if (item == null) {
                     item = ItemUtils.createStack(Material.CHEST, "<gold>Playlist", null);
                 }
-                return item;
+                return returnToShop ? item : ItemUtils.addLore(item, List.of(Lang.FAVORITE_OPEN_HINT.toString()));
             }
 
             @Override
@@ -258,7 +260,7 @@ public final class ButtonFactory {
                     }),
                     pl -> GUIConfigManager.getInstance().getPlaylistItemConfig().getListLore(),
                     returnToShop ? () -> GUIActions.openShopInventory(wrapper) : null
-                ));
+                ), returnToShop ? null : p -> FavoriteSongs.open(wrapper));
             }
         };
     }
@@ -268,11 +270,10 @@ public final class ButtonFactory {
 
             @Override
             public ItemStack getItemStack(PlayerWrapper wrapper) {
-                PlaybackContext context = wrapper.getPlaybackContext();
-                if (context == null) {
+                if (wrapper.getActivePlayer() == null) {
                     return null;
                 }
-                boolean isPlaying = context.isPlaying();
+                boolean isPlaying = !ShopPreview.isPausedForSnapshot(wrapper);
                 String statusText = ButtonFactory.getPlaybackStatusText(isPlaying);
                 String[] candidateKeys = isPlaying
                     ? new String[]{"control-panel-playing", "control-panel"}
@@ -288,6 +289,7 @@ public final class ButtonFactory {
             @Override
             public InventoryAction getAction(PlayerWrapper wrapper, SongContainerGUI.SongGUIData<Void> data) {
                 return new ClickAction(() -> {
+                    ShopPreview.stop(wrapper);
                     PlaybackContext context = wrapper.getPlaybackContext();
                     if (context != null && context.getPlayer() instanceof PlayerSongPlayer active) {
                         active.getControl().open(wrapper.getPlayer());
@@ -406,11 +408,10 @@ public final class ButtonFactory {
 
             @Override
             public ItemStack getItemStack(PlayerWrapper wrapper) {
-                PlaybackContext context = wrapper.getPlaybackContext();
-                if (context == null) {
+                if (wrapper.getActivePlayer() == null) {
                     return null;
                 }
-                boolean isPlaying = context.isPlaying();
+                boolean isPlaying = !ShopPreview.isPausedForSnapshot(wrapper);
                 ItemStack item = ButtonFactory.getMainMenuButton(isPlaying ? "pause" : "play");
                 if (item == null) {
                     Material material = isPlaying ? Material.REDSTONE_BLOCK : Material.EMERALD_BLOCK;
@@ -422,6 +423,7 @@ public final class ButtonFactory {
             @Override
             public InventoryAction getAction(PlayerWrapper wrapper, SongContainerGUI.SongGUIData<Void> data) {
                 return new ClickAction(() -> {
+                    ShopPreview.stop(wrapper);
                     PlaybackContext context = wrapper.getPlaybackContext();
                     if (context != null && context.getPlayer() != null && context.supportsPauseResume()) {
                         if (context.isPlaying()) {

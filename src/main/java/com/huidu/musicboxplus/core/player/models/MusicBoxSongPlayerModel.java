@@ -6,6 +6,8 @@ import com.huidu.musicboxplus.api.player.MusicBoxSongPlayer;
 import com.huidu.musicboxplus.api.player.PlayerControlGUI;
 import com.huidu.musicboxplus.api.player.PositionPlayer;
 import com.huidu.musicboxplus.api.player.loop.LoopMode;
+import com.huidu.musicboxplus.core.engine.CompiledSong;
+import com.huidu.musicboxplus.core.player.AbstractEnginePlayer;
 import com.huidu.musicboxplus.core.player.loop.SongEndAction;
 import com.huidu.musicboxplus.core.song.MusicBoxSong;
 import org.bukkit.Bukkit;
@@ -49,6 +51,8 @@ public class MusicBoxSongPlayerModel implements MusicBoxSongPlayer, com.huidu.mu
     private final PositionPlayer positionPlayer;
     private volatile boolean destroyed = false;
     private volatile LoopMode loopMode = LoopMode.OFF;
+    // Each song handover creates a new model. Only restoring the same track carries this over.
+    private volatile int completedNbsLoops;
     // Written from the song-end callback (playback thread), read in destroy() on the main
     // thread -> volatile so the teardown observes the correct end/next state.
     private volatile boolean songEndNormal = false;
@@ -58,6 +62,7 @@ public class MusicBoxSongPlayerModel implements MusicBoxSongPlayer, com.huidu.mu
     private volatile float playbackSpeedMultiplier = 1.0f;
     // Song the last MusicBoxSongChangeEvent was fired for; null means no event has fired yet.
     private volatile MusicBoxSong lastEventSong;
+    private final MusicBoxSong loadedSong;
     // Serialises handovers: a GUI click that races the natural end-of-song transition would
     // otherwise build the successor twice, and the second build would destroy the first.
     private volatile boolean handoverPending = false;
@@ -68,7 +73,8 @@ public class MusicBoxSongPlayerModel implements MusicBoxSongPlayer, com.huidu.mu
         // Required: without it the playlist would advance while nothing starts the next song,
         // which is silent. Every owner supplies one.
         this.nextPlayerFactory = Objects.requireNonNull(nextPlayerFactory, "nextPlayerFactory");
-        this.lastEventSong = (MusicBoxSong) playList.getCurrent();
+        this.loadedSong = (MusicBoxSong) playList.getCurrent();
+        this.lastEventSong = loadedSong;
     }
 
     public void setOwnerPlayer(MusicBoxSongPlayer ownerPlayer) {
@@ -171,21 +177,52 @@ public class MusicBoxSongPlayerModel implements MusicBoxSongPlayer, com.huidu.mu
     public void pingSongEnded() {
     }
 
+    public record Position(int lastTick, int loops) {
+        // During a handover the playlist may already point at the next track, while the
+        // audio cursor still belongs to the previous one. This includes a repeated track.
+        static Position capture(boolean switching, boolean sameSong, int lastTick, int loops) {
+            return switching || !sameSong ? new Position(-1, 0) : new Position(lastTick, loops);
+        }
+    }
+
+    public static Position positionOf(MusicBoxSongPlayer player) {
+        if (player.getMusicBoxModel() instanceof MusicBoxSongPlayerModel model) {
+            return Position.capture(model.nextCreated || model.handoverPending,
+                    model.loadedSong == model.getMusicBoxSong(), player.getTick(), model.completedNbsLoops);
+        }
+        return new Position(player.getTick(), 0);
+    }
+
+    public static void restoreNbsLoops(MusicBoxSongPlayer player, int completed) {
+        if (player != null && player.getMusicBoxModel() instanceof MusicBoxSongPlayerModel model) {
+            model.completedNbsLoops = Math.clamp(completed, 0, 255);
+        }
+    }
+
     public void onSongEnd() {
         if (destroyed || handoverPending) {
             return;
         }
 
         MusicBoxSongPlayer owner = this.ownerPlayer;
+        CompiledSong song = owner instanceof AbstractEnginePlayer engine ? engine.getSong() : null;
+        CompiledSong.Loop loop = song != null && com.huidu.musicboxplus.MusicBox.getInstance()
+                .getConfigObject().isNbsLoopEnabled() ? song.loop() : null;
         SongEndAction action = SongEndAction.decide(loopMode, playList.hasNext(), owner != null,
-                owner != null && owner.isPersistentOnEnd());
+                owner != null && owner.isPersistentOnEnd(), loop, completedNbsLoops);
 
         switch (action) {
             case REPLAY_CURRENT -> {
                 if (owner != null) {
+                    completedNbsLoops = 0;
                     owner.setTick(0);
                     owner.setPlaying(true);
                 }
+            }
+            case REPLAY_NBS -> {
+                if (loop.maxCount() > 0) completedNbsLoops++;
+                owner.setTick(loop.startTick());
+                owner.setPlaying(true);
             }
             case ADVANCE_NEXT -> {
                 playList.next();
@@ -197,6 +234,7 @@ public class MusicBoxSongPlayerModel implements MusicBoxSongPlayer, com.huidu.mu
             }
             case HOLD_AT_END -> {
                 if (owner != null) {
+                    completedNbsLoops = 0;
                     // Rewound before parking: the cursor is sitting past the last tick, so without
                     // this the control panel's play button resumes a song with nothing left to
                     // play and the display can never be restarted.

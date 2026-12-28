@@ -11,10 +11,11 @@ import com.huidu.musicboxplus.common.utils.ItemUtils;
 import com.huidu.musicboxplus.common.utils.MessageUtils;
 import com.huidu.musicboxplus.common.utils.MiniMessageUtils;
 import com.huidu.musicboxplus.common.utils.scheduler.Scheduler;
+import com.huidu.musicboxplus.core.playback.PlayerWrapper;
+import com.huidu.musicboxplus.core.playback.ShopPreview;
 import com.huidu.musicboxplus.module.edit.MusicEditGUI;
-import com.huidu.musicboxplus.module.edit.PlayerMusic;
-import com.huidu.musicboxplus.module.edit.PlayerMusicDiscHelper;
-import com.huidu.musicboxplus.module.edit.PlayerMusicManager;
+import com.huidu.musicboxplus.module.edit.MusicNote;
+import com.huidu.musicboxplus.module.edit.io.PlayerMusicCompiler;
 import com.huidu.musicboxplus.module.edit.publish.PublishedMusic;
 import com.huidu.musicboxplus.module.edit.publish.PublishedMusicManager;
 import org.bukkit.Bukkit;
@@ -36,9 +37,17 @@ public class PlayerMusicShopGUI implements Menu {
     private final Inventory inventory;
     private final PlayerShopConfig config;
     private List<PublishedMusic> musicList;
-    private final Map<Integer, PublishedMusic> slotMusicMap = new HashMap<>();
+    private final Map<Integer, Listing> slotMusicMap = new HashMap<>();
     private int page = 0;
     private String searchQuery = null;
+
+    // Updating a published work replaces its note list in place on the same listing object.
+    // Reject stale slots as well as work withdrawn during asynchronous compilation.
+    record Listing(PublishedMusic music, List<MusicNote> notes) {
+        boolean canPreview(PublishedMusic current) {
+            return current == music && music.isAvailable() && music.isApproved() && music.getNotes() == notes;
+        }
+    }
 
     public PlayerMusicShopGUI(Player player) {
         this.player = player;
@@ -101,10 +110,13 @@ public class PlayerMusicShopGUI implements Menu {
                         .replace("{action}", action));
             }
 
+            if (MusicBox.getInstance().isPlaybackModuleEnabled()) {
+                lore.add(Lang.SHOP_PREVIEW_HINT.toString());
+            }
             String name = musicConfig.getName().replace("{name}", music.getName());
             ItemStack item = ItemUtils.createStack(musicConfig.getMaterial(), name, lore, musicConfig.getCustomModelData(), musicConfig.getItemModel(), musicConfig.getCraftEngineItem());
             inventory.setItem(slot, item);
-            slotMusicMap.put(slot, music);
+            slotMusicMap.put(slot, new Listing(music, music.getNotes()));
         }
 
         int prevSlot = config.getSlotForButton("prev-page");
@@ -163,7 +175,6 @@ public class PlayerMusicShopGUI implements Menu {
     @Override
     public void handleClick(MenuClick click) {
         int slot = click.slot();
-        boolean isShiftClick = click.shiftClick();
         List<Integer> musicSlots = config.getSlotsForChar(config.getButtonMapping().getOrDefault("music-item", 'M'));
         int itemsPerPage = Math.max(1, musicSlots.size());
         int prevSlot = config.getSlotForButton("prev-page");
@@ -173,6 +184,7 @@ public class PlayerMusicShopGUI implements Menu {
         int myMusicSlot = config.getSlotForButton("my-music");
 
         if (slot == prevSlot && page > 0) {
+            PlayerWrapper.getInstanceOptional(player).ifPresent(ShopPreview::stop);
             page--;
             updateInventory();
             player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.5f, 1.0f);
@@ -180,6 +192,7 @@ public class PlayerMusicShopGUI implements Menu {
         }
 
         if (slot == nextSlot && (page + 1) * itemsPerPage < musicList.size()) {
+            PlayerWrapper.getInstanceOptional(player).ifPresent(ShopPreview::stop);
             page++;
             updateInventory();
             player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 0.5f, 1.0f);
@@ -205,8 +218,16 @@ public class PlayerMusicShopGUI implements Menu {
             return;
         }
 
-        PublishedMusic music = slotMusicMap.get(slot);
-        if (music != null) {
+        Listing listing = slotMusicMap.get(slot);
+        if (listing != null) {
+            PublishedMusic music = listing.music();
+            if (click.rightClick()) {
+                ShopPreview.toggle(PlayerWrapper.getInstance(player), music,
+                        () -> PlayerMusicCompiler.compilePublished(music),
+                        () -> MusicBox.getInstance().isPlayerMusicShopModuleEnabled()
+                                && listing.canPreview(PublishedMusicManager.getInstance().getPublishedMusic(music.getUniqueId())));
+                return;
+            }
             if (music.getAuthorUUID().equals(player.getUniqueId())
                     && !PublishedMusicManager.getInstance().canClaimOwnMusic(music, player)) {
                 // No re-give here. canClaimOwnMusic is false precisely because the author already

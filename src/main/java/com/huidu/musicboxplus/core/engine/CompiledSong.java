@@ -62,13 +62,25 @@ public final class CompiledSong {
     private final int lengthTicks;
     private final float ticksPerSecond;
     private final SongTiming timing;
+    private final Loop loop;
     private final boolean stereo;
+
+    /** NBS counts jumps back to startTick. A maximum of zero requests unlimited repeats. */
+    public record Loop(int startTick, int maxCount) {
+        private static Loop from(RawNbsSong raw, int lastTick) {
+            if (!raw.loopEnabled() || raw.loopStartTick() < 0 || raw.loopStartTick() >= lastTick
+                    || raw.maxLoopCount() < 0 || raw.maxLoopCount() > 255) {
+                return null;
+            }
+            return new Loop(raw.loopStartTick(), raw.maxLoopCount());
+        }
+    }
 
     private CompiledSong(int[] tickStart, byte[] instrument, byte[] key, byte[] velocity,
                          byte[] panning, short[] finePitch, byte[] layerVolume,
                          byte[] layerPanning, SongInstruments instruments, String title,
                          String author, int lengthTicks, float ticksPerSecond,
-                         SongTiming timing, boolean stereo) {
+                         SongTiming timing, Loop loop, boolean stereo) {
         this.tickStart = tickStart;
         this.instrument = instrument;
         this.key = key;
@@ -83,6 +95,7 @@ public final class CompiledSong {
         this.lengthTicks = lengthTicks;
         this.ticksPerSecond = ticksPerSecond;
         this.timing = timing;
+        this.loop = loop;
         this.stereo = stereo;
     }
 
@@ -169,12 +182,12 @@ public final class CompiledSong {
         }
 
         return new CompiledSong(tickStart, instrument, key, velocity, panning, finePitch,
-                layerVolume, layerPanning, SongInstruments.of(raw, soundOverrides), raw.title(),
+                layerVolume, layerPanning, instruments, raw.title(),
                 // maxTick, not the header's lengthTicks: the scan above deliberately keeps notes
                 // that sit past the declared length, and PlaybackCursor stops at this value --
                 // passing the header value back would silently drop every note it just saved.
                 raw.author(), Math.max(0, maxTick), raw.ticksPerSecond(),
-                timing, stereo);
+                timing, Loop.from(raw, maxTick), stereo);
     }
 
     // Number of addressable ticks; valid ticks are 0..tickCount()-1.
@@ -247,6 +260,11 @@ public final class CompiledSong {
 
     public SongTiming timing() {
         return timing;
+    }
+
+    /** Null for disabled or invalid loop markers. The repeat counter belongs to each player. */
+    public Loop loop() {
+        return loop;
     }
 
     public float ticksPerSecondAt(int tick) {

@@ -2,8 +2,6 @@ package com.huidu.musicboxplus.module.gui;
 
 import com.huidu.musicboxplus.common.config.GUIConfigManager;
 import com.huidu.musicboxplus.common.lang.Lang;
-import com.huidu.musicboxplus.common.utils.EconomyUtils;
-import com.huidu.musicboxplus.common.utils.ItemUtils;
 import com.huidu.musicboxplus.core.playback.PlayerWrapper;
 import com.huidu.musicboxplus.core.song.MusicBoxSong;
 import com.huidu.musicboxplus.module.gui.layout.LayoutParser;
@@ -82,23 +80,14 @@ public class RecentSongsGUI {
         int skipElements = clampedPage * indexLimit;
         List<Integer> songSlots = layoutParser.getSlotsForChar(mapping.getSongs());
         int itemIndex = skipElements;
-        // Hoisted out of the slot loop: the lore template is per-page constant (only {price} is
-        // substituted per slot), and this loop runs once per song slot.
-        List<String> shopLoreTemplate = this.buyMode
-                ? GUIConfigManager.getInstance().getShopLoreConfig().getShopLore() : List.of();
         for (int slot : songSlots) {
             if (itemIndex >= recentSongs.size()) break;
             MusicBoxSong song = recentSongs.get(itemIndex);
             ++itemIndex;
-            ItemStack stack = song.getSongStack(null, null, false);
+            ItemStack stack = song.getSongStack(null, this.buyMode ? GUIActions.shopSongLore(song) : null, false);
             if (this.buyMode) {
-                double price = EconomyUtils.getDiscPrice();
-                List<String> lore = new java.util.ArrayList<>();
-                for (String line : shopLoreTemplate) {
-                    lore.add(line.replace("{price}", EconomyUtils.formatAmount(price)));
-                }
-                stack = ItemUtils.addLore(stack, lore);
-                gui.addItem(slot, stack, new ClickAction(() -> GUIActions.playerBuyMusic(this.wrapper, song)));
+                gui.addItem(slot, stack, new ClickAction(() -> GUIActions.playerBuyMusic(this.wrapper, song),
+                        () -> GUIActions.previewShopSong(this.wrapper, song)));
                 continue;
             }
             gui.addItem(slot, stack, new ClickAction(() -> this.wrapper.play(song)));

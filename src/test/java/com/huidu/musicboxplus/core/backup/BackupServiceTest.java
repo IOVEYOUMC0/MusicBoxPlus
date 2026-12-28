@@ -44,6 +44,7 @@ class BackupServiceTest {
         Files.writeString(author.resolve("song.yml"), "listing");
         Files.writeString(data.resolve("pending_revenue.yml"), "debt");
         Files.writeString(data.resolve("song-identities.json"), "{}");
+        Files.writeString(Files.createDirectories(data.resolve("favorites")).resolve("player.txt"), "42");
         Path journal = Files.createDirectories(data.resolve("purchase-journal/catalog"));
         Files.writeString(journal.resolve("order.properties"), "paid");
 
@@ -57,6 +58,7 @@ class BackupServiceTest {
                 "data.db",
                 "pending_revenue.yml",
                 "song-identities.json",
+                "favorites/player.txt",
                 "purchase-journal/catalog/order.properties",
                 "CustomListings/aa000000-0000-0000-0000-000000000001/song.yml");
         assertEquals(expected, archiveEntries(result.archive()));

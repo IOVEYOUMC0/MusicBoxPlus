@@ -87,6 +87,8 @@ implements TabExecutor {
         if (plugin.isPlaybackModuleEnabled()) {
             subs.put("play", new PlayExecutor());
             subs.put("queue", new QueueExecutor());
+            subs.put("favorite", new FavoriteExecutor());
+            subs.put("resume", new ResumeExecutor());
             subs.put("stop", new StopExecutor());
             subs.put("volume", new VolumeExecutor());
             subs.put("silent", new SilentExecutor());
@@ -156,6 +158,8 @@ implements TabExecutor {
             if (plugin.isPlaybackModuleEnabled()) {
                 MessageUtils.send(sender, Lang.COMMAND_HELP_MAIN);
                 MessageUtils.send(sender, Lang.COMMAND_HELP_PLAY);
+                MessageUtils.send(sender, Lang.COMMAND_HELP_FAVORITE);
+                MessageUtils.send(sender, Lang.COMMAND_HELP_RESUME);
                 MessageUtils.send(sender, Lang.COMMAND_HELP_STOP);
                 if (sender.hasPermission(Permissions.VOLUME)) {
                     MessageUtils.send(sender, Lang.COMMAND_HELP_VOLUME);

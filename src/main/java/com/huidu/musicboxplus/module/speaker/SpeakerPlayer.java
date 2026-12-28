@@ -8,6 +8,7 @@ import com.huidu.musicboxplus.core.playback.SongUtils;
 import com.huidu.musicboxplus.common.utils.NoteParticleColor;
 import com.huidu.musicboxplus.core.engine.CompiledSong;
 import com.huidu.musicboxplus.core.playback.PlayerWrapper;
+import com.huidu.musicboxplus.core.playback.ShopPreview;
 import com.huidu.musicboxplus.core.player.NoteEmitter;
 import com.huidu.musicboxplus.core.player.PlaybackSetup;
 import com.huidu.musicboxplus.core.player.PlayerManager;
@@ -217,11 +218,10 @@ public class SpeakerPlayer extends com.huidu.musicboxplus.core.player.AbstractEn
         boolean inRange = this.rangeModel.isPlayerInRange(player);
         CompiledSong compiled = this.compiledSong;
         boolean hasNotes = compiled != null && compiled.noteStart(tick) < compiled.noteEnd(tick);
-        if (inRange && hasNotes) {
+        boolean ownerListener = this.ownerUuid != null && player.getUniqueId().equals(this.ownerUuid);
+        if (inRange && hasNotes && !(ownerListener && ShopPreview.isAudible(this.owner))) {
             int playbackVolume = resolvePlaybackVolume(player);
             if (this.volume > 0 && playbackVolume > 0 && this.getDistance() > 0) {
-                boolean ownerListener = this.ownerUuid != null
-                        && player.getUniqueId().equals(this.ownerUuid);
                 // The configured range must raise remote packets so the client can hear them at
                 // the edge, but it must not make the owner louder than radio mode at their own
                 // position.
@@ -245,7 +245,7 @@ public class SpeakerPlayer extends com.huidu.musicboxplus.core.player.AbstractEn
                     this.soundCategory, this.enable10Octave, stereoWidth);
             }
         }
-        if (this.ownerUuid != null && player.getUniqueId().equals(this.ownerUuid)) {
+        if (ownerListener) {
             this.model.nextTick(tick);
             if (!this.ownerVanishedSnapshot && hasNotes && this.noteParticleDue()) {
                 this.spawnNote(player);

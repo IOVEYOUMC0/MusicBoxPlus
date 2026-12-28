@@ -67,6 +67,10 @@ soundCategory: RECORDS
 # values are silently clamped.
 playDelayTicks: 0
 
+# Follow the NBS loop point and repeat count. Manual single-track repeat always
+# restarts at the beginning. Endless file loops yield to the queue or playlist.
+nbsLoopEnabled: false
+
 # Maximum number of recent songs to remember per player. Accepted range 1-100.
 maxRecentSongs: 28
 

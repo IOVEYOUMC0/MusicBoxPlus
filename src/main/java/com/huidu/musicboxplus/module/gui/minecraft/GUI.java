@@ -3,12 +3,15 @@ package com.huidu.musicboxplus.module.gui.minecraft;
 import com.huidu.musicboxplus.MusicBox;
 import com.huidu.musicboxplus.common.utils.MiniMessageUtils;
 import com.huidu.musicboxplus.common.utils.SoundUtils;
+import com.huidu.musicboxplus.core.playback.PlayerWrapper;
+import com.huidu.musicboxplus.core.playback.ShopPreview;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.ItemStack;
@@ -207,6 +210,14 @@ implements InventoryHolder {
     private static class GUIListener
     implements Listener {
         private GUIListener() {
+        }
+
+        @EventHandler
+        public void onClose(InventoryCloseEvent event) {
+            InventoryHolder holder = event.getInventory().getHolder();
+            if ((holder instanceof GUI || holder instanceof Menu) && event.getPlayer() instanceof Player player) {
+                PlayerWrapper.getInstanceOptional(player).ifPresent(wrapper -> ShopPreview.close(wrapper, holder));
+            }
         }
 
         @EventHandler

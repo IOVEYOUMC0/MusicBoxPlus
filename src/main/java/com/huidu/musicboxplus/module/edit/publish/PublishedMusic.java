@@ -20,14 +20,16 @@ public class PublishedMusic {
     private double totalRevenue;
     private long publishedAt;
     private long updatedAt;
-    private boolean available;
+    // A buyer can preview on a different Folia region from the author or reviewer.
+    // The shop rechecks these values on every tick, including after a listing update.
+    private volatile boolean available;
     // Review state: PENDING waits for an admin decision, APPROVED is on sale, REJECTED can be
     // resubmitted by the author. Old files without a status key default to APPROVED.
-    private PublishedMusicStatus status = PublishedMusicStatus.APPROVED;
+    private volatile PublishedMusicStatus status = PublishedMusicStatus.APPROVED;
     private PlayerMusic.TimeSignature timeSignature;
     private int bpm;
     private int beatSubdivision;
-    private List<MusicNote> notes;
+    private volatile List<MusicNote> notes;
     private Set<UUID> authorClaims;
 
     public PublishedMusic(PlayerMusic music, double price) {

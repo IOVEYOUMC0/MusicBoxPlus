@@ -71,23 +71,26 @@ public class SearchResultGUI {
         for (int i = 0; i < resultSlots.size() && startIndex + i < results.size(); ++i) {
             MusicBoxSong song = results.get(startIndex + i);
             int slot = resultSlots.get(i);
+            // The library excludes vanilla discs, but the shared search also serves shop and give menus.
+            if (song.shouldUseVanillaJukeboxPlayback() && (sourceGui == null || params == null
+                    || params.getOnSongLeftClick() == null || (params.getSongFilter() != null && !params.getSongFilter().test(song)))) {
+                Runnable hint = () -> MessageUtils.send(wrapper.getPlayer(), Lang.SEARCH_RECORD_USE_DISC);
+                gui.addItem(slot, song.getSongStack(null, List.of(Lang.SEARCH_RECORD_USE_DISC.toString()), false),
+                        new ClickAction(hint, hint));
+                continue;
+            }
             List<String> lore;
             if (params != null && params.getExtraSongLore() != null && sourceGui != null) {
                 SongContainerGUI.SongGUIData<MusicBoxSong> songData = sourceGui.createSongData(song, params, page, guiType);
                 lore = params.getExtraSongLore().apply(songData);
             } else {
-                lore = song.shouldUseVanillaJukeboxPlayback()
-                        ? List.of(Lang.SEARCH_RECORD_USE_DISC.toString())
-                        : searchLore;
+                lore = searchLore;
             }
             ItemStack stack = song.getSongStack(null, lore, false);
             gui.addItem(slot, stack, new ClickAction(event -> {
-                if (params != null && params.getOnSongLeftClick() != null && sourceGui != null) {
-                    params.getOnSongLeftClick().accept(wrapper, sourceGui.createSongData(song, params, page, guiType));
-                    return;
-                }
-                if (song.shouldUseVanillaJukeboxPlayback()) {
-                    MessageUtils.send(wrapper.getPlayer(), Lang.SEARCH_RECORD_USE_DISC);
+                var action = params == null ? null : params.leftClick(event.isShiftClick());
+                if (action != null && sourceGui != null) {
+                    action.accept(wrapper, sourceGui.createSongData(song, params, page, guiType));
                     return;
                 }
                 wrapper.play(new SingletonPlayList(song));

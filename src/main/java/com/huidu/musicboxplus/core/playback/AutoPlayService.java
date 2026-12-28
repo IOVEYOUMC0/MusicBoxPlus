@@ -3,9 +3,9 @@ package com.huidu.musicboxplus.core.playback;
 import com.huidu.musicboxplus.MusicBox;
 import com.huidu.musicboxplus.MusicBoxConfig;
 import com.huidu.musicboxplus.api.player.IPlayList;
-import com.huidu.musicboxplus.api.player.PlayerSongPlayer;
 import com.huidu.musicboxplus.common.Permissions;
 import com.huidu.musicboxplus.api.player.loop.LoopMode;
+import com.huidu.musicboxplus.core.player.PlaybackSetup;
 import com.huidu.musicboxplus.core.player.playlist.ListPlaylist;
 import com.huidu.musicboxplus.core.player.playlist.SingletonPlayList;
 import com.huidu.musicboxplus.core.song.MusicBoxSong;
@@ -34,7 +34,8 @@ public final class AutoPlayService {
         if (cfg == null || !cfg.isEnable()) {
             return;
         }
-        int delay = Math.max(1, cfg.getDelayTicks());
+        long delay = Math.max(1, cfg.getDelayTicks())
+                + (long) Math.max(0, MusicBox.getInstance().getConfigObject().getPlayDelayTicks());
         // Spread a join storm (e.g. a queue release) across up to ~2s so 100+ players
         // don't all build/shuffle the song list and spawn players on the same tick.
         int jitter = java.util.concurrent.ThreadLocalRandom.current().nextInt(0, 41);
@@ -43,16 +44,12 @@ public final class AutoPlayService {
     }
 
     private static void start(Player player, MusicBoxConfig.AutoPlayConfig cfg) {
-        if (player == null || !player.isOnline() || !player.hasPermission(Permissions.AUTOPLAY)) {
+        if (player == null || !player.isOnline() || !player.hasPermission(Permissions.AUTOPLAY)
+                || !MusicBox.getInstance().isPlaybackModuleEnabled()) {
             return;
         }
         PlayerWrapper wrapper = PlayerWrapper.getInstance(player);
-        if (wrapper.isAutoPlayOptedOut()) {
-            return;
-        }
-        PlayerSongPlayer active = wrapper.getActivePlayer();
-        if (active != null && !active.isDestroyed()) {
-            // Don't override music the player is already listening to.
+        if (wrapper.isAutoPlayOptedOut() || !wrapper.canStartOnJoin()) {
             return;
         }
         // resolve() can hit the database: a "CHEST:<id>" or "LIST:<id>" source goes through
@@ -61,21 +58,15 @@ public final class AutoPlayService {
         // logs a main-thread warning for exactly this. Resolve off-thread, then come back.
         com.huidu.musicboxplus.common.utils.AsyncTaskManager.runAsync(() -> {
             IPlayList playList = resolve(cfg);
-            if (playList == null) {
-                return;
-            }
+            var compiled = PlaybackSetup.compiledSongOf(playList);
             com.huidu.musicboxplus.common.utils.scheduler.Scheduler.entity(player, () -> {
-                if (!player.isOnline()) {
+                if (compiled == null || !player.isOnline() || !MusicBox.getInstance().isPlaybackModuleEnabled()
+                        || MusicBox.getInstance().getConfigObject().getAutoPlay() != cfg
+                        || !player.hasPermission(Permissions.AUTOPLAY) || wrapper.isAutoPlayOptedOut()
+                        || PlayerWrapper.getInstanceOptional(player).orElse(null) != wrapper) {
                     return;
                 }
-                PlayerSongPlayer current = wrapper.getActivePlayer();
-                if (current != null && !current.isDestroyed()) {
-                    // Re-checked on the way back: the player may have started something during
-                    // the resolve, and auto-play must never override it.
-                    return;
-                }
-                wrapper.setLoopMode(parseLoop(cfg.getLoop()));
-                wrapper.play(playList);
+                wrapper.autoPlayOnJoin(playList, parseLoop(cfg.getLoop()));
             });
         });
     }

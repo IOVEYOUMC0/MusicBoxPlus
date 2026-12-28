@@ -26,6 +26,7 @@ public class MusicBoxConfig {
     private int maxRecentSongs = 28;
     private int autoDestroy = 60;
     private int playDelayTicks = 0;
+    private boolean nbsLoopEnabled = false;
     private boolean bStats = true;
     private boolean debug = false;
     private boolean hearPermissionsCheck = false;
@@ -225,6 +226,10 @@ public static MusicBoxConfig parseConfig(InputStream yamlStream) {
 
     public String getSoundCategory() {
         return this.soundCategory;
+    }
+
+    public boolean isNbsLoopEnabled() {
+        return nbsLoopEnabled;
     }
 
     public int getPlayDelayTicks() {

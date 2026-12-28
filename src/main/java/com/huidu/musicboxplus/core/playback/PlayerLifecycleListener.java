@@ -17,13 +17,19 @@ public class PlayerLifecycleListener implements Listener {
 
     @EventHandler
     public void onJoin(PlayerJoinEvent e) {
-        AutoPlayService.onJoin(e.getPlayer());
+        ResumePlaybackService.onJoin(e.getPlayer());
     }
 
     @EventHandler(priority = EventPriority.LOWEST)
     public void onExit(PlayerQuitEvent e) {
         Player player = e.getPlayer();
-        PlayerWrapper.getInstanceOptional(player).ifPresent(PlayerWrapper::destroy);
+        PlayerWrapper.getInstanceOptional(player).ifPresent(wrapper -> {
+            try {
+                ResumePlaybackService.onQuit(player, wrapper);
+            } finally {
+                wrapper.destroy();
+            }
+        });
         VolumeManager.cleanup(player);
     }
 

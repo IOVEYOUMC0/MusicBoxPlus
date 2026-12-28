@@ -13,6 +13,8 @@ public final class QueuedPlaylist implements IPlayList {
     private final IPlayList source;
     private final List<MusicBoxSong> pending = new ArrayList<>();
     private MusicBoxSong queuedCurrent;
+    // When the previous source song disappeared, the first surviving song can still be ahead.
+    private boolean beforeSourceStart;
 
     public QueuedPlaylist(IPlayList source) {
         this.source = source;
@@ -27,7 +29,16 @@ public final class QueuedPlaylist implements IPlayList {
     }
 
     public synchronized void restoreCurrent(MusicBoxSong song) {
+        restoreCurrent(song, false);
+    }
+
+    public synchronized void restoreCurrent(MusicBoxSong song, boolean beforeSourceStart) {
         queuedCurrent = song;
+        this.beforeSourceStart = song != null && beforeSourceStart;
+    }
+
+    public synchronized boolean beforeSourceStart() {
+        return beforeSourceStart;
     }
 
     public synchronized List<MusicBoxSong> pending() {
@@ -75,6 +86,8 @@ public final class QueuedPlaylist implements IPlayList {
     public synchronized void next() {
         if (!pending.isEmpty()) {
             queuedCurrent = pending.removeFirst();
+        } else if (beforeSourceStart) {
+            restoreCurrent(null);
         } else if (source.hasNext()) {
             queuedCurrent = null;
             source.next();
@@ -83,7 +96,7 @@ public final class QueuedPlaylist implements IPlayList {
 
     @Override
     public synchronized boolean hasNext() {
-        return !pending.isEmpty() || source.hasNext();
+        return !pending.isEmpty() || beforeSourceStart || source.hasNext();
     }
 
     @Override
@@ -95,19 +108,25 @@ public final class QueuedPlaylist implements IPlayList {
     public synchronized List<? extends MusicBoxSong> getNextSongs(int count) {
         int queuedCount = Math.min(count, pending.size());
         List<MusicBoxSong> next = new ArrayList<>(pending.subList(0, queuedCount));
-        if (queuedCount < count) {
-            next.addAll(source.getNextSongs(count - queuedCount));
+        if (beforeSourceStart && next.size() < count) {
+            next.add(source.getCurrent());
+        }
+        if (next.size() < count) {
+            next.addAll(source.getNextSongs(count - next.size()));
         }
         return next;
     }
 
     @Override
     public synchronized boolean hasPrev() {
-        return queuedCurrent != null || source.hasPrev();
+        return !beforeSourceStart && (queuedCurrent != null || source.hasPrev());
     }
 
     @Override
     public synchronized List<? extends MusicBoxSong> getPrevSongs(int count) {
+        if (beforeSourceStart) {
+            return List.of();
+        }
         if (queuedCurrent == null || count <= 0) {
             return new ArrayList<>(source.getPrevSongs(count));
         }
@@ -121,7 +140,7 @@ public final class QueuedPlaylist implements IPlayList {
 
     @Override
     public synchronized void back(int count) {
-        if (count <= 0) {
+        if (count <= 0 || beforeSourceStart) {
             return;
         }
         if (queuedCurrent != null) {
@@ -140,13 +159,13 @@ public final class QueuedPlaylist implements IPlayList {
 
     @Override
     public synchronized void reset() {
-        queuedCurrent = null;
+        restoreCurrent(null);
         source.reset();
     }
 
     @Override
     public synchronized void first() {
-        queuedCurrent = null;
+        restoreCurrent(null);
         source.first();
     }
 
@@ -156,7 +175,7 @@ public final class QueuedPlaylist implements IPlayList {
         if (index >= 0) {
             queuedCurrent = pending.remove(index);
         } else if (song != queuedCurrent) {
-            queuedCurrent = null;
+            restoreCurrent(null);
             source.setSong(song);
         }
     }

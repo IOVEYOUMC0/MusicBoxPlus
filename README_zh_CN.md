@@ -46,6 +46,9 @@ MusicBoxPlus 是 [MusicBox](https://github.com/Spliterash/MusicBox) 的完全重
 |------|------|------|
 | `/musicbox` | 打开主音乐菜单 | `musicboxplus.use` |
 | `/musicbox play <song> [speaker\|radio\|silent\|unsilent]` | 播放歌曲 | `musicboxplus.use` |
+| `/musicbox favorite [list]` | 打开我的收藏 | `musicboxplus.use` |
+| `/musicbox favorite toggle [曲名]` | 收藏或取消收藏指定歌曲，省略曲名时切换当前歌曲 | `musicboxplus.use` |
+| `/musicbox resume [on\|off\|status]` | 开启、关闭或查询断线续播 | `musicboxplus.use` |
 | `/musicbox stop [player]` | 停止自己或他人播放 | `musicboxplus.stop` / `musicboxplus.stop.others` |
 | `/musicbox volume <0-100\|up\|down\|reset>` | 调节音量 | `musicboxplus.volume` |
 | `/musicbox speed <value>` | 调节播放速度 | `musicboxplus.speed` |
@@ -68,6 +71,15 @@ MusicBoxPlus 是 [MusicBox](https://github.com/Spliterash/MusicBox) 的完全重
 首次升级时，请在调整曲库之前先让插件完整加载一次。`song-identities.json` 为文件歌曲保留 UUID 和旧编号。内容未变且能够唯一匹配的文件可以改名、移动。多份相同的副本同时移动或移动时又修改文件，可能无法自动关联。迁服或恢复时请将索引和曲库一起还原。
 
 整包购买会先生成全部唱片，交付中断时尝试退回未交付部分的金额。普通唱片订单写入 `purchase-journal/catalog/`，需凭交易编号与经济插件核对。`publish purchase` 命令只处理玩家发布的作品，只有 `REFUND_DUE` 且买家在线时才能重试退款。
+
+## 播放与试听
+
+- **原曲循环** 在 `config.yml` 根级设置 `nbsLoopEnabled: true` 并重载配置，播放器就会遵循 NBS 文件中的循环起点和次数。默认关闭。手动单曲循环始终从头播放。文件指定无限循环时，队列、歌单下一首和列表循环优先。
+- **收藏** 在曲库或搜索结果中按 Shift + 左键切换收藏，右键歌单按钮打开收藏。收藏使用曲库编号，暂时下架的歌曲会隐藏并保留编号。`favorites/<玩家 UUID>.txt` 随插件备份保存。
+- **试听** 在普通商店或玩家作品商店右键歌曲，最多试听 15 秒。再次右键同一首或关闭菜单即可停止。试听只对本人发声，不扣费，不写入最近播放。原先的个人播放会暂时暂停，其他玩家仍能听到正在外放的音乐。
+- **断线续播** 默认关闭。执行 `/musicbox resume on` 后，正常离服时保存曲库歌曲的进度、暂停状态、倍速、循环和队列。24 小时内重连会优先以个人模式恢复，保留原外放偏好。手动停止或 `/musicbox resume off` 会清除续播记录。没有可恢复的歌曲时沿用进服自动播放设置。
+
+续播最多保存 4096 首歌单曲目，优先保留当前及后续曲目，另存最多 32 首排队歌曲。续播开关和进度保存在服务器玩家数据中，迁服时请一并迁移玩家数据。插件备份不包含这部分数据。
 
 ## 权限
 

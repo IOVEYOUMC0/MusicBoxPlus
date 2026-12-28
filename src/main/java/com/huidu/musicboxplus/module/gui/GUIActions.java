@@ -13,12 +13,14 @@ import com.huidu.musicboxplus.common.utils.MiniMessageUtils;
 import com.huidu.musicboxplus.common.utils.StringUtils;
 import com.huidu.musicboxplus.common.utils.scheduler.Scheduler;
 import com.huidu.musicboxplus.core.playback.PlayerWrapper;
+import com.huidu.musicboxplus.core.playback.ShopPreview;
 import com.huidu.musicboxplus.core.player.playlist.SingletonPlayList;
 import com.huidu.musicboxplus.core.song.MusicBoxSong;
 import com.huidu.musicboxplus.core.song.MusicBoxSongManager;
 import com.huidu.musicboxplus.core.song.songContainers.types.FullSongContainer;
 import com.huidu.musicboxplus.module.gui.minecraft.GUI;
 import com.huidu.musicboxplus.module.gui.playlist.PlayListEditorGUI;
+import com.huidu.musicboxplus.module.gui.song.FavoriteSongs;
 import com.huidu.musicboxplus.module.gui.song.SongContainerGUI;
 import com.huidu.musicboxplus.module.radio.RadioPlayer;
 import com.huidu.musicboxplus.module.speaker.SpeakerPlayer;
@@ -102,11 +104,12 @@ public final class GUIActions {
         buttonMap.put(Character.valueOf(songListMapping.getPlayMode()), ButtonFactory.createPlayModeButton());
         DEFAULT_MODE = SongContainerGUI.SongGUIParams.builder()
                 .onSongLeftClick(GUIActions::playerPlayMusic)
+                .onSongShiftLeftClick((wrapper, data) -> FavoriteSongs.toggle(wrapper, data.getData(), data.getGui()))
                 .onSongRightClick((wrapper, data) -> com.huidu.musicboxplus.module.command.subcommands.QueueExecutor
                         .enqueue(wrapper, data.getData(), false))
                 .onSongShiftRightClick((wrapper, data) -> com.huidu.musicboxplus.module.command.subcommands.QueueExecutor
                         .enqueue(wrapper, data.getData(), true))
-                .extraSongLore(data -> List.of(Lang.QUEUE_CLICK_HINT.toString()))
+                .extraSongLore(data -> List.of(Lang.QUEUE_CLICK_HINT.toString(), Lang.FAVORITE_CLICK_HINT.toString()))
                 .onContainerRightClick(GUIActions::playContainer)
                 .extraContainerLore(GUIActions::playerPlayAllContainer)
                 .buttonMap(buttonMap)
@@ -120,7 +123,13 @@ public final class GUIActions {
         buttonMap.put(Character.valueOf(songListMapping.getPlaylist()), ButtonFactory.createPlaylistButton(true));
         buttonMap.put(Character.valueOf(songListMapping.getPlayPause()), ButtonFactory.createPlayPauseButton());
         buttonMap.put(Character.valueOf(songListMapping.getRecentSongs()), ButtonFactory.createRecentSongsButton(true, null));
-        SHOP_MODE = SongContainerGUI.SongGUIParams.builder().onSongLeftClick(GUIActions::playerBuyMusic).extraSongLore(GUIActions::playerBuySongLore).extraContainerLore(GUIActions::playerBuyAllContainerLore).onContainerRightClick(GUIActions::buyAllContainer).buttonMap(buttonMap).build();
+        SHOP_MODE = SongContainerGUI.SongGUIParams.builder()
+                .onSongLeftClick(GUIActions::playerBuyMusic)
+                .onSongRightClick((wrapper, data) -> previewShopSong(wrapper, data.getData()))
+                .extraSongLore(GUIActions::playerBuySongLore)
+                .extraContainerLore(GUIActions::playerBuyAllContainerLore)
+                .onContainerRightClick(GUIActions::buyAllContainer)
+                .buttonMap(buttonMap).build();
         GET_MODE_SINGLE = SongContainerGUI.SongGUIParams.builder().onSongLeftClick((wrapper, data) -> {
             GUIActions.giveDisc(wrapper, data);
             Player player = wrapper != null ? wrapper.getPlayer() : null;
@@ -192,12 +201,26 @@ public final class GUIActions {
         if (!MusicBox.getInstance().isShopModuleEnabled()) {
             return;
         }
+        ShopPreview.stop(wrapper);
         GUIShopActions.playerBuyMusic(logger, wrapper, musicBoxSong);
     }
 
     public static List<String> playerBuySongLore(SongContainerGUI.SongGUIData<MusicBoxSong> musicBoxSong) {
-        MusicBoxSong song = musicBoxSong != null ? musicBoxSong.getData() : null;
-        return GUIShopActions.playerBuySongLore(logger, loreCache, GUIConfigManager.getInstance().getShopLoreConfig(), song);
+        return shopSongLore(musicBoxSong != null ? musicBoxSong.getData() : null);
+    }
+
+    static List<String> shopSongLore(MusicBoxSong song) {
+        List<String> purchase = GUIShopActions.playerBuySongLore(logger, loreCache,
+                GUIConfigManager.getInstance().getShopLoreConfig(), song);
+        if (!MusicBox.getInstance().isPlaybackModuleEnabled()) return purchase;
+        List<String> lore = new ArrayList<>(purchase);
+        lore.add(Lang.SHOP_PREVIEW_HINT.toString());
+        return lore;
+    }
+
+    static void previewShopSong(PlayerWrapper wrapper, MusicBoxSong song) {
+        ShopPreview.toggle(wrapper, song, song::getCompiledSong, () -> MusicBox.getInstance().isShopModuleEnabled()
+                && MusicBoxSongManager.findSongByHash(song.getHash()).orElse(null) == song);
     }
 
     public static List<String> playerBuyAllContainerLore(SongContainerGUI.SongGUIData<FullSongContainer> containerData) {

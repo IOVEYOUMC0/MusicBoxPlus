@@ -15,6 +15,7 @@ import com.huidu.musicboxplus.common.utils.MessageUtils;
 import com.huidu.musicboxplus.common.utils.MiniMessageUtils;
 import com.huidu.musicboxplus.core.player.PlaybackSetup;
 import com.huidu.musicboxplus.core.player.VolumeManager;
+import com.huidu.musicboxplus.core.player.models.MusicBoxSongPlayerModel;
 import com.huidu.musicboxplus.api.player.loop.LoopMode;
 import com.huidu.musicboxplus.core.player.playlist.ListPlaylist;
 import com.huidu.musicboxplus.core.player.playlist.SingletonPlayList;
@@ -128,19 +129,11 @@ public class PlayerWrapper {
         this.autoPlayEnabled = autoPlayValue == null || autoPlayValue == (byte) 1;
     }
 
-    private void savePersistentModes() {
+    private void savePersistentMode(NamespacedKey key, boolean enabled) {
         Player player = getPlayer();
-        if (player == null) {
-            return;
-        }
-        final byte speakerByte = this.speaker ? (byte) 1 : (byte) 0;
-        final byte silentByte = this.silent ? (byte) 1 : (byte) 0;
-        final byte autoPlayByte = this.autoPlayEnabled ? (byte) 1 : (byte) 0;
-        com.huidu.musicboxplus.common.utils.scheduler.Scheduler.entityNow(player, () -> {
-            player.getPersistentDataContainer().set(Keys.SPEAKER, PersistentDataType.BYTE, speakerByte);
-            player.getPersistentDataContainer().set(Keys.SILENT, PersistentDataType.BYTE, silentByte);
-            player.getPersistentDataContainer().set(Keys.AUTOPLAY, PersistentDataType.BYTE, autoPlayByte);
-        });
+        if (player == null) return;
+        com.huidu.musicboxplus.common.utils.scheduler.Scheduler.entityNow(player, () ->
+                player.getPersistentDataContainer().set(key, PersistentDataType.BYTE, enabled ? (byte) 1 : (byte) 0));
     }
 
     // The field is named from the user's perspective (true = wants auto-play), but every call
@@ -152,7 +145,7 @@ public class PlayerWrapper {
 
     public void setAutoPlayEnabled(boolean autoPlayEnabled) {
         this.autoPlayEnabled = autoPlayEnabled;
-        this.savePersistentModes();
+        savePersistentMode(Keys.AUTOPLAY, autoPlayEnabled);
     }
 
     // A misspelled or missing colour must not take the player down with it: this runs in the
@@ -289,11 +282,16 @@ public class PlayerWrapper {
     }
 
     public void setSpeaker(boolean speaker) {
+        savePersistentMode(Keys.SPEAKER, speaker);
+        restorePlaybackMode(speaker);
+    }
+
+    // Reload and private reconnect playback must leave the saved speaker preference alone.
+    public void restorePlaybackMode(boolean speaker) {
         if (this.speaker == speaker) {
             return;
         }
         this.speaker = speaker;
-        this.savePersistentModes();
         this.refreshBossBarTitle();
         PlayerSongPlayer current = this.getActivePlayer();
         if (current != null) {
@@ -342,6 +340,7 @@ public class PlayerWrapper {
         if (!MusicBox.getInstance().isPlaybackModuleEnabled()) {
             return;
         }
+        ShopPreview.stop(this);
         final long requestVersion = this.playRequestVersion.incrementAndGet();
         pendingRequest.set(requestVersion);
         Player delayTarget = this.getPlayer();
@@ -366,7 +365,48 @@ public class PlayerWrapper {
         }, () -> pendingRequest.compareAndSet(requestVersion, 0L));
     }
 
+    // A stop during join is a decision too, even if no player existed at the time.
+    boolean hasPlaybackRequest() {
+        return playRequestVersion.get() != 0L;
+    }
+
+    boolean canStartOnJoin() {
+        return !hasPlaybackRequest() && activePlayer == null && !ShopPreview.isPreviewing(this) && canHearMusic();
+    }
+
+    void autoPlayOnJoin(IPlayList playList, LoopMode mode) {
+        if (!canStartOnJoin() || !playRequestVersion.compareAndSet(0, 1)) return;
+        setLoopMode(mode);
+        activatePlayback(playList, -1, null);
+    }
+
+    // Called on the entity thread after the saved arrangement has been prepared.
+    void resumeOnJoin(IPlayList playList, int tick, ResumeSnapshot snapshot, Runnable afterStart) {
+        if (!canStartOnJoin() || !playRequestVersion.compareAndSet(0, 1)) return;
+        restorePlaybackMode(false);
+        setLoopMode(snapshot.mode());
+        Player listener = getPlayer();
+        if (listener != null && listener.hasPermission(Permissions.SPEED)) {
+            setPlaybackSpeedMultiplier(snapshot.speed());
+        }
+        activatePlayback(playList, tick, () -> {
+            if (playList.getCurrent().getHash() == snapshot.playlist().playingHash()) {
+                MusicBoxSongPlayerModel.restoreNbsLoops(activePlayer, snapshot.loops());
+            }
+            if (snapshot.paused()) activePlayer.setPlaying(false);
+            if (activePlayer.getMusicBoxSong() instanceof MusicBoxSong song) {
+                setBarProgress(song.timing().progressAt(tick));
+            }
+            afterStart.run();
+        }, false);
+    }
+
     private void activatePlayback(IPlayList playList, int tick, Runnable afterStart) {
+        activatePlayback(playList, tick, afterStart, !seamlessPlayerSwap);
+    }
+
+    private void activatePlayback(IPlayList playList, int tick, Runnable afterStart, boolean recordHistory) {
+        ShopPreview.stop(this);
         LoopMode oldLoopMode = this.loopMode;
         if (this.speaker) {
             this.startSpeakerInternal(playList);
@@ -382,7 +422,7 @@ public class PlayerWrapper {
         if (oldLoopMode != LoopMode.OFF) {
             this.activePlayer.getMusicBoxModel().setLoopMode(oldLoopMode);
         }
-        if (!seamlessPlayerSwap && this.activePlayer.getMusicBoxSong() instanceof MusicBoxSong song) {
+        if (recordHistory && this.activePlayer.getMusicBoxSong() instanceof MusicBoxSong song) {
             this.addRecentSong(song);
         }
         // The next song's arrangement is built now rather than at the transition, where the
@@ -405,6 +445,7 @@ public class PlayerWrapper {
     }
 
     private void restartPlayback(PlayerSongPlayer previous) {
+        ShopPreview.stop(this);
         IPlayList playList = previous.getPlayList();
         long version = playRequestVersion.get();
         PlaybackSetup.whenReady(playList, this::dispatchToListener, () -> {
@@ -412,14 +453,16 @@ public class PlayerWrapper {
                     || previous.getPlayList() != playList) {
                 return;
             }
-            boolean paused = previous.isPaused();
+            boolean paused = ShopPreview.isPausedForSnapshot(this);
+            var position = MusicBoxSongPlayerModel.positionOf(previous);
             // seek() emits the requested tick next. The old cursor has already played its tick.
-            int nextTick = previous.getTick() + 1;
+            int nextTick = position.lastTick() + 1;
             seamlessPlayerSwap = true;
             try {
                 activatePlayback(playList, nextTick, () -> {
+                    MusicBoxSongPlayerModel.restoreNbsLoops(activePlayer, position.loops());
                     if (paused) {
-                        activePlayer.pause();
+                        activePlayer.setPlaying(false);
                     }
                     if (activePlayer != null && activePlayer.getMusicBoxSong() instanceof MusicBoxSong song) {
                         setBarProgress(song.timing().progressAt(nextTick));
@@ -715,7 +758,8 @@ public class PlayerWrapper {
     /** Invalidates a play request that is delayed or waiting for an async song compile. */
     public boolean invalidatePendingPlayRequests() {
         playRequestVersion.incrementAndGet();
-        return pendingRequest.getAndSet(0L) != 0L;
+        boolean preview = ShopPreview.cancel(this);
+        return pendingRequest.getAndSet(0L) != 0L || preview;
     }
 
     private synchronized void destroyActivePlayerInternal() {
@@ -926,7 +970,7 @@ public class PlayerWrapper {
 
     public void setSilent(boolean silent) {
         this.silent = silent;
-        this.savePersistentModes();
+        savePersistentMode(Keys.SILENT, silent);
         this.refreshBossBarTitle();
     }
 

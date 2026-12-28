@@ -8,6 +8,7 @@ import com.huidu.musicboxplus.module.edit.MusicNote;
 import com.huidu.musicboxplus.module.edit.NotePitchMapper;
 import com.huidu.musicboxplus.module.edit.PlayerMusic;
 import com.huidu.musicboxplus.module.edit.audio.ResourcePackInstrumentUtils;
+import com.huidu.musicboxplus.module.edit.publish.PublishedMusic;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -60,9 +61,23 @@ public final class PlayerMusicCompiler {
             return null;
         }
 
+        return compile(music.getNotesSortedByTick(), music.getBpm(), music.getBeatSubdivision(),
+                music.getName(), music.getAuthor(), music.getDescription(), soundOverrides);
+    }
+
+    // A listing already contains the notes. CompiledSong buckets them by tick, so there is
+    // no need to create a new editable song, clone its instruments or build editor indexes.
+    public static CompiledSong compilePublished(PublishedMusic music) {
+        return compile(music.getNotes(), music.getBpm(), music.getBeatSubdivision(),
+                music.getName(), music.getAuthor(), music.getDescription(),
+                ResourcePackInstrumentUtils.buildSoundOverrides());
+    }
+
+    private static CompiledSong compile(List<MusicNote> source, int bpm, int subdivision, String name,
+                                        String author, String description, Map<Integer, String> soundOverrides) {
         List<RawNbsNote> notes = new ArrayList<>();
         int maxTick = 0;
-        for (MusicNote musicNote : music.getNotesSortedByTick()) {
+        for (MusicNote musicNote : source) {
             int tick = Math.max(0, musicNote.getTick());
             maxTick = Math.max(maxTick, tick);
             NotePitchMapper.NbsPitch pitch = NotePitchMapper.editorPitchToNbsPitch(musicNote.getPitch());
@@ -77,11 +92,10 @@ public final class PlayerMusicCompiler {
 
         List<RawNbsLayer> layers = List.of(new RawNbsLayer(0, "", false, NEUTRAL, NEUTRAL));
         int tempoRaw = Math.round(Math.max(0.1f,
-                music.getBpm() * music.getBeatSubdivision() / 60.0f) * 100f);
+                bpm * subdivision / 60.0f) * 100f);
 
         RawNbsSong raw = new RawNbsSong(5, MusicNote.NoteInstrument.values().length, maxTick,
-                layers.size(), music.getName(), music.getAuthor(), music.getAuthor(),
-                music.getDescription(), tempoRaw, 4, false, 0, 0,
+                layers.size(), name, author, author, description, tempoRaw, 4, false, 0, 0,
                 notes, layers, List.of());
         return CompiledSong.compile(raw, soundOverrides);
     }
