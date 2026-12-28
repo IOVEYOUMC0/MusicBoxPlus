@@ -378,13 +378,13 @@ public class JukeboxPlayer extends AbstractBlockPlayer implements com.huidu.musi
     // had already finished -- or that the player had paused or stopped -- started over on the next
     // /reload, PlugMan reload or server restart. Vanilla never does that. See JukeboxPlaybackState.
 
-    private int currentSongHash() {
+    private Integer currentSongHash() {
         if (this.getMusicBoxModel() == null) {
-            return -1;
+            return null;
         }
         IPlayList list = this.getMusicBoxModel().getPlayList();
         MusicBoxSong current = list != null ? (MusicBoxSong) list.getCurrent() : null;
-        return current != null ? current.getHash() : -1;
+        return current != null ? current.getHash() : null;
     }
 
     @Override

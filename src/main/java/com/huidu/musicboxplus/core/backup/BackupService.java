@@ -24,10 +24,13 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 /**
@@ -44,8 +47,7 @@ public final class BackupService {
     private static final DateTimeFormatter ARCHIVE_TIMESTAMP =
             DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT);
     private static final long MAX_FILE_BYTES = 512L * 1024L * 1024L;
-    private static final List<String> SQLITE_FILES =
-            List.of("data.db", "data.db-wal", "data.db-shm");
+    private static final String EXTERNAL_PUBLISHED_PREFIX = "_external/published-music/";
 
     private BackupService() {
     }
@@ -55,7 +57,7 @@ public final class BackupService {
      * or a non-positive value to disable pruning.
      */
     public static BackupResult create(
-            File dataFolder, File backupDir, boolean mysqlBackend, int keep) throws IOException {
+            File dataFolder, File backupDir, File publishedFolder, Path sqliteSnapshot, int keep) throws IOException {
         Objects.requireNonNull(dataFolder, "dataFolder");
         Objects.requireNonNull(backupDir, "backupDir");
 
@@ -67,27 +69,96 @@ public final class BackupService {
         Path excludedBackupRoot = backupRealRoot.startsWith(dataRoot)
                 && !backupRealRoot.equals(dataRoot) ? backupRealRoot : null;
 
-        List<Path> files = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
-        boolean databaseFileIncluded =
-                collectFiles(dataRoot, excludedBackupRoot, mysqlBackend, files, skipped);
+        List<ArchiveFile> files = collectFiles(dataRoot, excludedBackupRoot, publishedFolder, skipped);
+        if (sqliteSnapshot != null) {
+            if (!Files.isRegularFile(sqliteSnapshot, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IOException("SQLite snapshot is missing: " + sqliteSnapshot);
+            }
+            files.add(new ArchiveFile(sqliteSnapshot, "data.db"));
+        }
 
-        Path archive = reserveArchive(backupRoot, LocalDateTime.now(ZoneId.systemDefault()));
-        int entries;
+        if (!skipped.isEmpty()) {
+            throw new IOException("Incomplete backup, cannot archive " + skipped.size() + " file(s), first: " + skipped.getFirst());
+        }
+
+        // Only completed backups have names that participate in retention. A crash during
+        // compression or verification can leave a .part, never a seemingly usable .zip.
+        Path pending = Files.createTempFile(backupRoot, ".musicbox-", ".part");
+        Path archive;
         try {
-            entries = writeArchive(dataRoot, archive, files);
-        } catch (IOException failure) {
-            deleteAfterFailure(archive, failure);
-            throw failure;
-        } catch (RuntimeException failure) {
-            deleteAfterFailure(archive, failure);
+            writeArchive(pending, files);
+            int verified = checkArchive(pending, sqliteSnapshot != null);
+            if (verified != files.size()) {
+                throw new IOException("Unexpected entry count in the new backup");
+            }
+            archive = publishArchive(backupRoot, pending, LocalDateTime.now(ZoneId.systemDefault()));
+        } catch (IOException | RuntimeException failure) {
+            deleteAfterFailure(pending, failure);
             throw failure;
         }
 
         long bytes = Files.size(archive);
-        int pruned = prune(backupRoot, keep);
+        int pruned = prune(backupRoot, archive, keep);
         return new BackupResult(
-                archive, bytes, entries, databaseFileIncluded, skipped, pruned);
+                archive, bytes, files.size(), sqliteSnapshot != null, skipped, pruned);
+    }
+
+    /** Reads a named backup (or the most recent one) without extracting or modifying it. */
+    public static Path verify(Path backupDir, String fileName, boolean requireSqlite) throws IOException {
+        Path archive;
+        if (fileName == null) {
+            try (Stream<Path> files = Files.list(backupDir)) {
+                archive = files.filter(path -> isArchiveName(path.getFileName().toString()))
+                        .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+                        .max(Comparator.comparing(BackupService::archiveSortKey))
+                        .orElseThrow(() -> new IOException("No backup in " + backupDir));
+            }
+        } else {
+            if (!isArchiveName(fileName)) {
+                throw new IOException("Expected a MusicBox backup file name");
+            }
+            archive = backupDir.resolve(fileName);
+        }
+        checkArchive(archive, requireSqlite);
+        return archive;
+    }
+
+    private static int checkArchive(Path archive, boolean requireSqlite) throws IOException {
+        if (!Files.isRegularFile(archive, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Backup is missing: " + archive);
+        }
+        Set<String> names = new HashSet<>();
+        byte[] buffer = new byte[32 * 1024];
+        // Opening the central directory alone does not check entry payloads. ZipFile also
+        // does not compare CRCs on read, so verify every entry explicitly.
+        try (ZipFile zip = new ZipFile(archive.toFile(), StandardCharsets.UTF_8)) {
+            var entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                String name = entry.getName();
+                if (name.isBlank() || name.startsWith("/") || name.contains("\\") || name.contains(":")
+                        || List.of(name.split("/")).contains("..") || !names.add(name)) {
+                    throw new IOException("Invalid or duplicate backup entry: " + name);
+                }
+                CRC32 crc = new CRC32();
+                long read = 0;
+                try (InputStream input = zip.getInputStream(entry)) {
+                    for (int count; (count = input.read(buffer)) != -1; ) {
+                        crc.update(buffer, 0, count);
+                        read += count;
+                    }
+                }
+                if (read != entry.getSize() || crc.getValue() != entry.getCrc()
+                        || (read == 0 && ("config.yml".equals(name) || "data.db".equals(name)))) {
+                    throw new IOException("Damaged or empty backup entry: " + name);
+                }
+            }
+        }
+        if (!names.contains("config.yml") || (requireSqlite && !names.contains("data.db"))) {
+            throw new IOException("Missing " + (names.contains("config.yml") ? "data.db" : "config.yml"));
+        }
+        return names.size();
     }
 
     private static Path resolveDataRoot(File dataFolder) throws IOException {
@@ -107,34 +178,64 @@ public final class BackupService {
         return root;
     }
 
-    private static boolean collectFiles(
-            Path dataRoot,
-            Path excludedBackupRoot,
-            boolean mysqlBackend,
-            List<Path> files,
-            List<String> skipped) throws IOException {
+    private static List<ArchiveFile> collectFiles(Path dataRoot, Path excludedBackupRoot,
+                                                  File publishedFolder, List<String> skipped) throws IOException {
         Set<Path> seen = new HashSet<>();
-        collectTopLevelYml(dataRoot, excludedBackupRoot, seen, files, skipped);
-        collectTree(dataRoot.resolve("lang"), dataRoot, excludedBackupRoot, seen, files, skipped);
-        collectTree(dataRoot.resolve("songs"), dataRoot, excludedBackupRoot, seen, files, skipped);
+        List<Path> localFiles = new ArrayList<>();
+        collectTopLevelData(dataRoot, excludedBackupRoot, seen, localFiles, skipped);
+        collectTree(dataRoot.resolve("lang"), dataRoot, excludedBackupRoot, seen, localFiles, skipped);
+        collectTree(dataRoot.resolve("songs"), dataRoot, excludedBackupRoot, seen, localFiles, skipped);
+        collectTree(dataRoot.resolve("purchase-journal"), dataRoot, excludedBackupRoot, seen, localFiles, skipped);
 
-        boolean databaseFileIncluded = false;
-        if (!mysqlBackend) {
-            // WAL and SHM belong to the same SQLite snapshot; a data.db copied without them can
-            // lose pages that only exist in the sidecars.
-            for (String name : SQLITE_FILES) {
-                Path databaseFile = dataRoot.resolve(name);
-                BasicFileAttributes attributes = readAttributesIfExists(databaseFile);
-                if (attributes != null) {
-                    databaseFileIncluded |= acceptFile(
-                            databaseFile, attributes, dataRoot, excludedBackupRoot, seen, files, skipped);
+        List<ArchiveFile> external = new ArrayList<>();
+        if (publishedFolder != null) {
+            Path root = publishedFolder.toPath().toAbsolutePath().normalize();
+            if (Files.isSymbolicLink(root)) {
+                throw new IOException("Published music directory is a symbolic link: " + root);
+            }
+            if (!Files.notExists(root)) {
+                root = root.toRealPath();
+                boolean local = root.startsWith(dataRoot);
+                List<Path> publishedFiles = local ? localFiles : new ArrayList<>();
+                List<String> publishedSkipped = local ? skipped : new ArrayList<>();
+                try (Stream<Path> authorFolders = Files.list(root)) {
+                    for (Path author : authorFolders.filter(BackupService::isAuthorFolder).toList()) {
+                        collectTree(author, local ? dataRoot : root, excludedBackupRoot,
+                                seen, publishedFiles, publishedSkipped);
+                    }
+                }
+                if (!local) {
+                    for (Path file : publishedFiles) {
+                        external.add(new ArchiveFile(file, EXTERNAL_PUBLISHED_PREFIX + entryName(root, file)));
+                    }
+                    for (String name : publishedSkipped) {
+                        skipped.add(EXTERNAL_PUBLISHED_PREFIX + name);
+                    }
                 }
             }
         }
-        return databaseFileIncluded;
+
+        List<ArchiveFile> files = new ArrayList<>();
+        for (Path file : localFiles) {
+            files.add(new ArchiveFile(file, entryName(dataRoot, file)));
+        }
+        files.addAll(external);
+        return files;
     }
 
-    private static void collectTopLevelYml(
+    private static boolean isAuthorFolder(Path path) {
+        try {
+            UUID.fromString(path.getFileName().toString());
+            return !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS);
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
+    private record ArchiveFile(Path file, String entryName) {
+    }
+
+    private static void collectTopLevelData(
             Path dataRoot,
             Path excludedBackupRoot,
             Set<Path> seen,
@@ -143,7 +244,8 @@ public final class BackupService {
         Files.walkFileTree(dataRoot, Set.of(), 1, new SimpleFileVisitor<>() {
             @Override
             public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                if (file.getFileName().toString().endsWith(".yml")) {
+                String name = file.getFileName().toString();
+                if (name.endsWith(".yml") || name.equals("song-identities.json")) {
                     acceptFile(file, attributes, dataRoot, excludedBackupRoot, seen, files, skipped);
                 }
                 return FileVisitResult.CONTINUE;
@@ -160,8 +262,11 @@ public final class BackupService {
             List<String> skipped) throws IOException {
         // NOFOLLOW_LINKS is the walkFileTree default: a linked directory is visited as a file and
         // never descended into, so a link cannot pull data from outside the data folder.
-        if (!Files.isDirectory(start, LinkOption.NOFOLLOW_LINKS)) {
+        if (Files.notExists(start, LinkOption.NOFOLLOW_LINKS)) {
             return;
+        }
+        if (!Files.isDirectory(start, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Cannot back up directory: " + start);
         }
         Files.walkFileTree(start, new SimpleFileVisitor<>() {
             @Override
@@ -182,13 +287,6 @@ public final class BackupService {
         });
     }
 
-    private static BasicFileAttributes readAttributesIfExists(Path path) throws IOException {
-        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
-            return null;
-        }
-        return Files.readAttributes(path, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
-    }
-
     private static boolean acceptFile(
             Path file,
             BasicFileAttributes attributes,
@@ -199,6 +297,7 @@ public final class BackupService {
             List<String> skipped) {
         // Symlinks are reported by NOFOLLOW attributes; never archive their target.
         if (!attributes.isRegularFile() || attributes.isSymbolicLink()) {
+            skipped.add(entryName(dataRoot, file));
             return false;
         }
         Path absolute = file.toAbsolutePath().normalize();
@@ -209,7 +308,7 @@ public final class BackupService {
             return false;
         }
         if (attributes.size() > MAX_FILE_BYTES) {
-            // Skip before opening the file, so an oversized song cannot exhaust the heap.
+            // Report the limit before any output is written or older backups are pruned.
             skipped.add(entryName(dataRoot, absolute));
             return false;
         }
@@ -217,39 +316,42 @@ public final class BackupService {
         return true;
     }
 
-    private static Path reserveArchive(Path backupRoot, LocalDateTime now) throws IOException {
+    private static synchronized Path publishArchive(Path backupRoot, Path pending, LocalDateTime now) throws IOException {
         String timestamp = ARCHIVE_TIMESTAMP.format(now);
         for (int sequence = 1; ; sequence++) {
             String suffix = sequence == 1 ? "" : "-" + sequence;
             Path candidate = backupRoot.resolve(
                     ARCHIVE_PREFIX + timestamp + suffix + ARCHIVE_SUFFIX);
             try {
-                // CREATE_NEW reserves the name atomically, so an existing archive is never replaced
-                // and two writers in the same second cannot choose the same file.
-                return Files.createFile(candidate);
+                // Same directory rename, without replacing any previously completed archive.
+                return Files.move(pending, candidate);
             } catch (FileAlreadyExistsException ignored) {
                 // A same-second archive already owns this name; try the next suffix.
             }
         }
     }
 
-    private static int writeArchive(Path dataRoot, Path archive, List<Path> files)
-            throws IOException {
-        int entries = 0;
+    private static void writeArchive(Path archive, List<ArchiveFile> files) throws IOException {
         try (ZipOutputStream zip = new ZipOutputStream(
                 new BufferedOutputStream(Files.newOutputStream(
                         archive, StandardOpenOption.WRITE)),
                 StandardCharsets.UTF_8)) {
-            for (Path file : files) {
-                zip.putNextEntry(new ZipEntry(entryName(dataRoot, file)));
-                try (InputStream input = new BufferedInputStream(Files.newInputStream(file))) {
-                    input.transferTo(zip);
+            for (ArchiveFile file : files) {
+                BasicFileAttributes before = Files.readAttributes(file.file(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                zip.putNextEntry(new ZipEntry(file.entryName()));
+                long copied;
+                try (InputStream input = new BufferedInputStream(Files.newInputStream(file.file(), LinkOption.NOFOLLOW_LINKS))) {
+                    copied = input.transferTo(zip);
                 }
                 zip.closeEntry();
-                entries++;
+                BasicFileAttributes after = Files.readAttributes(file.file(), BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (copied != before.size() || copied != after.size()
+                        || !before.lastModifiedTime().equals(after.lastModifiedTime())
+                        || !Objects.equals(before.fileKey(), after.fileKey())) {
+                    throw new IOException("File changed while being backed up: " + file.entryName());
+                }
             }
         }
-        return entries;
     }
 
     private static String entryName(Path dataRoot, Path file) {
@@ -272,14 +374,15 @@ public final class BackupService {
         }
     }
 
-    private static int prune(Path backupRoot, int keep) throws IOException {
+    private static int prune(Path backupRoot, Path created, int keep) throws IOException {
         if (keep <= 0) {
             return 0;
         }
         List<Path> archives;
         try (Stream<Path> listing = Files.list(backupRoot)) {
             archives = listing
-                    .filter(Files::isRegularFile)
+                    // A clock adjustment must not immediately prune the new backup.
+                    .filter(path -> !path.equals(created) && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
                     // Only archives this service names are candidates; other zips in the folder
                     // are not ours to delete.
                     .filter(path -> isArchiveName(path.getFileName().toString()))
@@ -288,7 +391,7 @@ public final class BackupService {
                     .sorted(Comparator.comparing(BackupService::archiveSortKey))
                     .toList();
         }
-        int excess = archives.size() - keep;
+        int excess = archives.size() + 1 - keep;
         if (excess <= 0) {
             return 0;
         }

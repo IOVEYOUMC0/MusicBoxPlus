@@ -1082,6 +1082,27 @@ body {
     margin-bottom: 20px;
 }
 
+#import-modal .modal-content,
+.import-warnings-dialog .modal-content {
+    max-height: 90vh;
+    overflow-y: auto;
+}
+
+.import-notice,
+.import-warnings-dialog p {
+    margin: 0 0 12px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+
+.import-notice {
+    color: #ffda95;
+}
+
+.import-warnings-dialog h3 {
+    margin-bottom: 14px;
+}
+
 .import-field {
     display: flex;
     flex-direction: column;

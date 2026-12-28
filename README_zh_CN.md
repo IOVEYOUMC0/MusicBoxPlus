@@ -54,11 +54,20 @@ MusicBoxPlus 是 [MusicBox](https://github.com/Spliterash/MusicBox) 的完全重
 | `/musicbox edit create <name>` | 创建音乐 | `musicboxplus.edit` |
 | `/musicbox edit gui` | 打开编辑器 | `musicboxplus.edit` |
 | `/musicbox reload [all\|config\|lang\|songs\|gui\|database\|aliases]` | 重载插件数据 | `musicboxplus.admin` |
-| `/musicbox backup` | 把配置、语言文件、歌曲与 SQLite 数据库打包到 `backups/`（保留最新 10 份） | `musicboxplus.admin` |
+| `/musicbox backup` | 把配置、歌曲、商店数据与 SQLite 快照打包到 `backups/`（保留最新 10 份） | `musicboxplus.admin` |
+| `/musicbox backup verify [文件名]` | 只读校验指定的备份 ZIP，省略文件名时校验最新备份 | `musicboxplus.admin` |
 | `/musicbox export <玩家\|uuid>` | 把该玩家全部作品导出为 `.nbs` 到 `exports/` | `musicboxplus.admin` |
 | `/musicbox doctor` | 只读自检：数据库延迟、结构版本、曲库与缓存规模、模块开关 | `musicboxplus.admin` |
+| `/musicbox publish purchase list [页码]` | 分页列出待核对的玩家作品订单和无法读取的记录 | `musicboxplus.admin` |
+| `/musicbox publish purchase <status\|refund> <id>` | 查交易，或重试已确认失败的退款 | `musicboxplus.admin` |
 
-`backup` 会先对 SQLite 的 WAL 做 checkpoint，保证复制出的 `data.db` 含有最新写入；MySQL 后端不会把数据库放进压缩包，请用 `mysqldump`。`doctor` 不写任何数据、不触发重载，用来在不翻日志的情况下回答“它为什么是这个行为”。
+`backup` 为 SQLite 生成一致的 `data.db` 快照。MySQL 数据库请用 `mysqldump` 备份。
+恢复时先停服，将归档解压到插件数据目录，清理旧数据库留下的 WAL 和 SHM 文件后再启动。
+如果配置的上架作品目录位于插件数据目录之外，将归档中的 `_external/published-music/` 恢复到该位置。
+
+首次升级时，请在调整曲库之前先让插件完整加载一次。`song-identities.json` 为文件歌曲保留 UUID 和旧编号。内容未变且能够唯一匹配的文件可以改名、移动。多份相同的副本同时移动或移动时又修改文件，可能无法自动关联。迁服或恢复时请将索引和曲库一起还原。
+
+整包购买会先生成全部唱片，交付中断时尝试退回未交付部分的金额。普通唱片订单写入 `purchase-journal/catalog/`，需凭交易编号与经济插件核对。`publish purchase` 命令只处理玩家发布的作品，只有 `REFUND_DUE` 且买家在线时才能重试退款。
 
 ## 权限
 

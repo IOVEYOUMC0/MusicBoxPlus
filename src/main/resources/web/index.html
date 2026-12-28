@@ -133,6 +133,7 @@
         <div class="modal-content">
             <div class="modal-header">导入音乐</div>
             <div class="modal-body">
+                <p class="import-notice">导入会立即替换并保存当前作品，清空撤销记录。需要保留原作时，请先导出备份。</p>
                 <div class="import-field">
                     <label for="import-file-input">本地文件</label>
                     <input id="import-file-input" type="file" accept=".nbs,.mid,.midi,audio/midi">
@@ -145,7 +146,7 @@
             </div>
             <div class="modal-footer">
                 <button id="import-cancel" class="modal-btn cancel" type="button">取消</button>
-                <button id="import-confirm" class="modal-btn confirm" type="button">导入</button>
+                <button id="import-confirm" class="modal-btn confirm" type="button">替换并导入</button>
             </div>
         </div>
     </div>

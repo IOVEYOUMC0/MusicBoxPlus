@@ -52,8 +52,8 @@ public final class JukeboxPlaybackState {
     // ==================== Runtime state ====================
 
     // The disc at this block finished, or was paused/stopped: the restore paths must leave it alone.
-    public static void markNotPlaying(Location location, int songHash) {
-        if (location == null || songHash == -1) {
+    public static void markNotPlaying(Location location, Integer songHash) {
+        if (location == null || songHash == null) {
             return;
         }
         if (STATE.markNotPlaying(key(location), songHash)) {
@@ -91,14 +91,14 @@ public final class JukeboxPlaybackState {
                     if (world == null || world.isEmpty()) {
                         continue;
                     }
-                    int song = number(record, "song", -1).intValue();
-                    if (song == -1) {
+                    Number song = number(record, "song", null);
+                    if (song == null) {
                         continue;
                     }
                     STATE.markNotPlaying(key(world,
                             number(record, "x", 0).intValue(),
                             number(record, "y", 0).intValue(),
-                            number(record, "z", 0).intValue()), song);
+                            number(record, "z", 0).intValue()), song.intValue());
                 }
             } catch (IOException | InvalidConfigurationException | RuntimeException e) {
                 // Nothing is suppressed this session, and nothing is written until the next state
@@ -236,9 +236,9 @@ public final class JukeboxPlaybackState {
 
         private final Map<String, Integer> notPlaying = new ConcurrentHashMap<>();
 
-        // True when the mark was new, i.e. the caller should schedule a save.
+        // A different disc in the same block must replace the persisted mark too.
         boolean markNotPlaying(String key, int songHash) {
-            return notPlaying.put(key, songHash) == null;
+            return !Integer.valueOf(songHash).equals(notPlaying.put(key, songHash));
         }
 
         // True when a mark was actually removed.

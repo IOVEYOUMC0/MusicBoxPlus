@@ -393,29 +393,15 @@ public abstract class AbstractBase {
         }
     }
 
-    /**
-     * Flushes SQLite's write-ahead log into the main database file so a plain file copy is a
-     * complete snapshot.
-     *
-     * A copy of data.db without this can miss every write still sitting in
-     * data.db-wal; restoring such a file silently loses recent edits. MySQL has no
-     * equivalent file to copy (its backup needs a dump), so this is a no-op there.
-     *
-     * Returns true when the checkpoint succeeded, false when the database is not SQLite or the
-     * checkpoint failed. Callers must not claim a consistent database copy on false.
-     */
-    public boolean checkpointForBackup() {
+    /** Writes a consistent SQLite snapshot to a dedicated, non-existing destination. */
+    public void snapshotSqlite(java.nio.file.Path destination) throws SQLException {
         if (isMySQL()) {
-            return false;
+            throw new IllegalStateException("SQLite snapshot requested for a MySQL database");
         }
         try (Connection connection = this.acquireConnection();
-             Statement statement = connection.createStatement()) {
-            statement.execute("PRAGMA wal_checkpoint(TRUNCATE)");
-            return true;
-        } catch (SQLException e) {
-            MusicBox.getInstance().getLogger().warning(
-                    "SQLite WAL checkpoint before backup failed: " + e.getMessage());
-            return false;
+             PreparedStatement statement = connection.prepareStatement("VACUUM INTO ?")) {
+            statement.setString(1, destination.toAbsolutePath().toString());
+            statement.execute();
         }
     }
 

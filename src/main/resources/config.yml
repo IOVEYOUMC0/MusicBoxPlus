@@ -243,7 +243,8 @@ search:
 # Economy
 # ----------------------------------------
 
-# Requires Vault plus an economy plugin; without one, everything stays free and no error is shown.
+# Disabled means free purchases. Enabling charges requires Vault and an economy provider.
+# If payment is enabled and the provider is unavailable, purchases are refused.
 economy:
   enable: false
   # Cost of buying one music disc from the shop

@@ -2167,6 +2167,15 @@ class MusicEditor {
 
     handleKeyDown(event) {
         if (this.sessionExpired) return;
+        const importDialog = document.querySelector('#import-modal:not(.hidden), .import-warnings-dialog');
+        if (importDialog) {
+            if (event.key === 'Escape') {
+                if (importDialog.id === 'import-modal') this.closeImportDialog();
+                else importDialog.remove();
+                document.getElementById('btn-import')?.focus();
+            }
+            return;
+        }
         if (this.handleSelectionMoveShortcut(event)) {
             return;
         }
@@ -2748,14 +2757,39 @@ class MusicEditor {
             localStorage.removeItem(this.getDraftKey());
             this.closeImportDialog();
 
-            const warningCount = Array.isArray(result.warnings) ? result.warnings.length : 0;
-            this.showStatus(warningCount > 0
-                ? `已导入 ${result.format}，${warningCount} 条提示`
-                : `已导入 ${result.format}`);
+            this.showImportResult(result.format, result.warnings);
         } catch (error) {
             console.error('Import failed:', error);
             this.showStatus(`导入失败: ${error.message}`);
         }
+    }
+
+    showImportResult(format, warnings) {
+        const messages = new Map([
+            ['tempo_changes_collapsed', 'MIDI 变速已合并为统一速度，部分段落的节奏可能变化。'],
+            ['tempo_remapped', '变速段已按原曲时间换算到固定节拍。'],
+            ['dynamics_flattened', '编辑器统一了音量，并将左右声像移到中央。'],
+            ['custom_to_harp', '自定义乐器已替换为竖琴。'],
+            ['pitch_clamped_low', '低于编辑器音域的音符已移到最低音。'],
+            ['pitch_clamped_high', '高于编辑器音域的音符已移到最高音。'],
+            ['notes_quantized', '部分音符已对齐到编辑网格，重叠的同音可能已合并。']
+        ]);
+        const codes = [...new Set(Array.isArray(warnings) ? warnings : [])];
+        const title = '已导入 ' + format;
+        this.showStatus(codes.length ? title + '，' + codes.length + ' 项转换提示' : title);
+        if (!codes.length) return;
+        const dialog = this.showDialog({
+            className: 'import-warnings-dialog',
+            title: title + '，请核对以下变化',
+            lines: codes.map(code => messages.get(code) || String(code)),
+            buttons: [{ id: 'ok', label: '返回编辑器', primary: true, onClick: current => {
+                current.remove();
+                document.getElementById('btn-import')?.focus();
+            } }]
+        });
+        dialog.setAttribute('role', 'dialog');
+        dialog.setAttribute('aria-label', '导入转换提示');
+        dialog.querySelector('button').focus();
     }
 
     isSupportedImportFile(fileName) {

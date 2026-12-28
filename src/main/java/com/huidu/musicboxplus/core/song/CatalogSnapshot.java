@@ -7,7 +7,9 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.UnaryOperator;
@@ -19,24 +21,31 @@ final class CatalogSnapshot<R, S> {
     final Map<String, S> names;
     final Map<String, S> lowerNames;
     final Map<Integer, S> hashes;
+    final Map<UUID, S> ids;
     final Map<String, Set<S>> keywords;
     final int cacheCapacity;
     private final Map<String, List<S>> searchCache;
 
     CatalogSnapshot(R root, List<S> songs, Map<String, S> names, Map<String, S> lowerNames,
                     Map<Integer, S> hashes, Map<String, Set<S>> keywords, int cacheCapacity) {
+        this(root, songs, names, lowerNames, hashes, Map.of(), keywords, cacheCapacity);
+    }
+
+    CatalogSnapshot(R root, List<S> songs, Map<String, S> names, Map<String, S> lowerNames,
+                    Map<Integer, S> hashes, Map<UUID, S> ids, Map<String, Set<S>> keywords, int cacheCapacity) {
         this(root, List.copyOf(songs), Map.copyOf(names), Map.copyOf(lowerNames),
-                Map.copyOf(hashes), cacheCapacity, freezeKeywords(keywords));
+                Map.copyOf(hashes), Map.copyOf(ids), cacheCapacity, freezeKeywords(keywords));
     }
 
     // Trusted constructor: callers below reuse already-frozen structural collections in O(1).
     private CatalogSnapshot(R root, List<S> songs, Map<String, S> names, Map<String, S> lowerNames,
-                            Map<Integer, S> hashes, int cacheCapacity, Map<String, Set<S>> keywords) {
+                            Map<Integer, S> hashes, Map<UUID, S> ids, int cacheCapacity, Map<String, Set<S>> keywords) {
         this.root = root;
         this.songs = songs;
         this.names = names;
         this.lowerNames = lowerNames;
         this.hashes = hashes;
+        this.ids = ids;
         this.keywords = keywords;
         this.cacheCapacity = cacheCapacity > 0 ? cacheCapacity : 100;
         final int capacity = this.cacheCapacity;
@@ -54,12 +63,20 @@ final class CatalogSnapshot<R, S> {
         return Collections.unmodifiableMap(frozen);
     }
 
+    Optional<S> findById(String id) {
+        try {
+            return Optional.ofNullable(ids.get(UUID.fromString(id)));
+        } catch (IllegalArgumentException malformed) {
+            return Optional.empty();
+        }
+    }
+
     CatalogSnapshot<R, S> withFreshCache(int capacity) {
-        return new CatalogSnapshot<>(root, songs, names, lowerNames, hashes, capacity, keywords);
+        return new CatalogSnapshot<>(root, songs, names, lowerNames, hashes, ids, capacity, keywords);
     }
 
     CatalogSnapshot<R, S> withKeywords(Map<String, Set<S>> newKeywords) {
-        return new CatalogSnapshot<>(root, songs, names, lowerNames, hashes,
+        return new CatalogSnapshot<>(root, songs, names, lowerNames, hashes, ids,
                 cacheCapacity, freezeKeywords(newKeywords));
     }
 

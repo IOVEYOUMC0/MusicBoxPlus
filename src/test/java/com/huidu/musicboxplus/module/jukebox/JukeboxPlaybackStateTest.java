@@ -47,6 +47,17 @@ class JukeboxPlaybackStateTest {
     }
 
     @Test
+    void negativeOneIsASongAndChangingTheStoppedDiscSchedulesAPersist() throws Exception {
+        var index = new JukeboxPlaybackState.Index();
+        assertTrue(index.markNotPlaying(KEY, 123));
+        assertTrue(index.markNotPlaying(KEY, -1));
+        assertFalse(index.markNotPlaying(KEY, -1));
+        assertFalse(index.shouldResume(KEY, -1));
+        var records = JukeboxPlaybackState.fromYaml(JukeboxPlaybackState.toYaml(JukeboxPlaybackState.toRecords(index)));
+        assertEquals(-1, ((Number) records.getFirst().get("song")).intValue());
+    }
+
+    @Test
     void aDifferentDiscDoesNotInheritTheFinishedState() {
         JukeboxPlaybackState.Index index = new JukeboxPlaybackState.Index();
         index.markNotPlaying(KEY, 123);

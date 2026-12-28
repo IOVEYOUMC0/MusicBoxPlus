@@ -2,6 +2,7 @@ package com.huidu.musicboxplus.module.command.subcommands;
 
 import com.huidu.musicboxplus.common.Permissions;
 import com.huidu.musicboxplus.common.lang.Lang;
+import com.huidu.musicboxplus.common.utils.AsyncTaskManager;
 import com.huidu.musicboxplus.common.utils.EconomyUtils;
 import com.huidu.musicboxplus.common.utils.MessageUtils;
 import com.huidu.musicboxplus.module.command.SubCommand;
@@ -10,6 +11,7 @@ import com.huidu.musicboxplus.module.edit.gui.PublishReviewGUI;
 import com.huidu.musicboxplus.module.edit.publish.PublishedMusic;
 import com.huidu.musicboxplus.module.edit.publish.PublishedMusicManager;
 import com.huidu.musicboxplus.module.edit.publish.PurchaseJournal.Phase;
+import com.huidu.musicboxplus.module.edit.publish.PurchaseJournal.ReviewPage;
 import com.huidu.musicboxplus.common.utils.scheduler.Scheduler;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
@@ -21,6 +23,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -28,6 +31,7 @@ import java.util.stream.Stream;
 // GUI, list prints the pending queue, approve/reject decide a listing by its id. Requires
 // musicboxplus.publish.review (or admin). Authors are notified by the manager when online.
 public class PublishAdminExecutor implements SubCommand {
+    private final AtomicBoolean listingPurchases = new AtomicBoolean();
 
     @Override
     public void execute(CommandSender sender, String[] args) {
@@ -55,6 +59,19 @@ public class PublishAdminExecutor implements SubCommand {
     private void purchase(CommandSender sender, String[] args) {
         if (!sender.hasPermission(Permissions.ADMIN)) {
             MessageUtils.send(sender, Lang.NO_PERMISSIONS);
+            return;
+        }
+        if (args.length >= 2 && args.length <= 3 && args[1].equalsIgnoreCase("list")) {
+            try {
+                int page = args.length == 3 ? Integer.parseInt(args[2]) : 1;
+                if (page > 0) {
+                    listPurchases(sender, page);
+                    return;
+                }
+            } catch (NumberFormatException ignored) {
+                // Fall through to command usage.
+            }
+            MessageUtils.send(sender, Lang.PURCHASE_ADMIN_USAGE);
             return;
         }
         if (args.length != 3 || (!args[1].equalsIgnoreCase("status") && !args[1].equalsIgnoreCase("refund"))) {
@@ -104,11 +121,54 @@ public class PublishAdminExecutor implements SubCommand {
         }
     }
 
+    private void listPurchases(CommandSender sender, int page) {
+        PublishedMusicManager manager = PublishedMusicManager.getInstance();
+        if (!listingPurchases.compareAndSet(false, true)) {
+            MessageUtils.send(sender, Lang.OPERATION_FAILED);
+            return;
+        }
+        AsyncTaskManager.runAsync(() -> {
+            ReviewPage result;
+            try {
+                result = manager.listOpenPurchases(page);
+            } catch (java.io.IOException failure) {
+                reply(sender, Lang.PURCHASE_ADMIN_RECORD_UNAVAILABLE);
+                return;
+            } finally {
+                listingPurchases.set(false);
+            }
+            onSenderThread(sender, () -> showPurchases(sender, result));
+        }, () -> {
+            listingPurchases.set(false);
+            reply(sender, Lang.OPERATION_FAILED);
+        });
+    }
+
+    private static void showPurchases(CommandSender sender, ReviewPage result) {
+        MessageUtils.send(sender, Lang.PURCHASE_ADMIN_LIST_HEADER,
+                "{page}", Integer.toString(result.page()), "{pages}", Integer.toString(result.pages()),
+                "{count}", Integer.toString(result.count()));
+        for (var entry : result.entries()) {
+            var transaction = entry.transaction();
+            if (transaction == null) {
+                MessageUtils.send(sender, Lang.PURCHASE_ADMIN_LIST_INVALID, "{id}", entry.id().toString());
+            } else {
+                MessageUtils.send(sender, Lang.PURCHASE_ADMIN_LIST_ENTRY, "{id}", entry.id().toString(),
+                        "{phase}", transaction.phase().name(), "{buyer}", transaction.buyer().toString(),
+                        "{amount}", EconomyUtils.formatAmount(transaction.amount()));
+            }
+        }
+    }
+
     private static void reply(CommandSender sender, Lang message) {
+        onSenderThread(sender, () -> MessageUtils.send(sender, message));
+    }
+
+    private static void onSenderThread(CommandSender sender, Runnable task) {
         if (sender instanceof Player player) {
-            Scheduler.entity(player, () -> MessageUtils.send(player, message));
+            Scheduler.entity(player, task);
         } else {
-            Scheduler.global(() -> MessageUtils.send(sender, message));
+            Scheduler.global(task);
         }
     }
 
@@ -180,7 +240,7 @@ public class PublishAdminExecutor implements SubCommand {
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("purchase") && sender.hasPermission(Permissions.ADMIN)) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
-            return Stream.of("status", "refund").filter(action -> action.startsWith(prefix)).toList();
+            return Stream.of("list", "status", "refund").filter(action -> action.startsWith(prefix)).toList();
         }
         return Collections.emptyList();
     }

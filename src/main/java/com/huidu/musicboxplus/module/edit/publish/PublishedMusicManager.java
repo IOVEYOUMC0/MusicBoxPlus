@@ -424,10 +424,15 @@ public class PublishedMusicManager {
         return purchaseJournal.read(id);
     }
 
+    public PurchaseJournal.ReviewPage listOpenPurchases(int page) throws IOException {
+        return purchaseJournal.listOpen(page);
+    }
+
     public synchronized void deferRefund(Transaction transaction) {
         try {
             Transaction current = getPurchase(transaction.id());
-            if (current.phase() == Phase.PAID && writePurchase(current.withPhase(Phase.REFUND_DUE))) {
+            if (current.equals(transaction) && current.phase() == Phase.PAID
+                    && writePurchase(current.withPhase(Phase.REFUND_DUE))) {
                 MusicBox.getInstance().getLogger().warning("Purchase " + transaction.id()
                         + " needs a refund after an unsuccessful delivery.");
             }
@@ -437,32 +442,11 @@ public class PublishedMusicManager {
     }
 
     public synchronized boolean refundPurchase(Transaction transaction, Player player) {
-        if (!transaction.buyer().equals(player.getUniqueId())) {
-            return false;
-        }
-        Transaction current;
         try {
-            current = getPurchase(transaction.id());
-        } catch (IOException failure) {
+            return purchaseJournal.refund(transaction, player.getUniqueId(),
+                    amount -> EconomyUtils.depositPlayer(player, amount));
+        } catch (IOException | RuntimeException failure) {
             logPurchaseFailure(transaction, failure);
-            return false;
-        }
-        if (current.phase() != transaction.phase()
-                || (current.phase() != Phase.PAID && current.phase() != Phase.REFUND_DUE)) {
-            return false;
-        }
-        if (current.amount() == 0) {
-            return writePurchase(current.withPhase(Phase.REFUNDED));
-        }
-        if (!writePurchase(current.withPhase(Phase.REFUND_PENDING))) {
-            return false;
-        }
-        try {
-            boolean refunded = EconomyUtils.depositPlayer(player, current.amount());
-            boolean saved = writePurchase(current.withPhase(refunded ? Phase.REFUNDED : Phase.REFUND_DUE));
-            return refunded && saved;
-        } catch (RuntimeException failure) {
-            logPurchaseFailure(current, failure);
             return false;
         }
     }
@@ -515,7 +499,7 @@ public class PublishedMusicManager {
     /** Records proceeds after the purchased copy has been saved and handed to the player. */
     public synchronized boolean recordSuccessfulPurchase(Transaction transaction) {
         try {
-            if (getPurchase(transaction.id()).phase() != Phase.DELIVERED) {
+            if (transaction.phase() != Phase.DELIVERED || !transaction.equals(getPurchase(transaction.id()))) {
                 return false;
             }
         } catch (IOException failure) {

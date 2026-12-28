@@ -87,6 +87,8 @@ you_get_disc: "<gold>You received the disc </gold><yellow>{disc}</yellow><gold>.
 buy_container_no_space: "<red>You need </red><yellow>{need}</yellow><red> more empty slots. You currently have </red><yellow>{have}</yellow><red>.</red>"
 buy_container_no_money: "<red>You need </red><yellow>{price}</yellow><red> but only have </red><yellow>{balance}</yellow><red>. Missing: </red><yellow>{need}</yellow><red>.</red>"
 buy_container_success: "<green>Purchased </green><yellow>{count}</yellow><green> discs for </green><yellow>{price}</yellow><green>.</green>"
+buy_container_partial: "<yellow>Delivered {count} of {total} discs. Final cost {price}. Refunded {refund}.</yellow>"
+buy_container_changed: "<yellow>The price or disc count changed. Please reopen the shop to review the new total.</yellow>"
 click_to_play_container:
   - "<gray>Click to play this disc from the container</gray>"
 
@@ -651,7 +653,10 @@ doctor_heading: "<gold>=== MusicBox diagnostics ===</gold>"
 doctor_queue_full: "<red>Diagnostics were rejected because the async queue is full.</red>"
 purchase_refunded: "<yellow>The purchase was cancelled and the payment was refunded.</yellow>"
 purchase_review_required: "<red>The purchase needs review. Give an administrator this transaction ID: {id}</red>"
-purchase_admin_usage: "<yellow>/musicbox publish purchase &lt;status|refund&gt; &lt;transaction ID&gt;</yellow>"
+purchase_admin_usage: "<yellow>/musicbox publish purchase list [page] or /musicbox publish purchase &lt;status|refund&gt; &lt;transaction ID&gt;</yellow>"
+purchase_admin_list_header: "<gold>Purchase review · Page {page}/{pages} · {count} transactions</gold> <gray>Some may still be processing. Retry refunds only for REFUND_DUE.</gray>"
+purchase_admin_list_entry: "<yellow>{id}</yellow> <white>{phase}</white> Buyer {buyer} Amount {amount}"
+purchase_admin_list_invalid: "<red>Cannot read {id}. Check this transaction manually.</red>"
 purchase_admin_refund_unavailable: "<red>Refund unavailable. The receipt must be marked REFUND_DUE and the buyer must be online.</red>"
 purchase_admin_record_unavailable: "<red>The transaction record is missing or unreadable.</red>"
 

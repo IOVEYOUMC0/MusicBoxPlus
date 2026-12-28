@@ -175,7 +175,7 @@ public final class ReloadPlaybackState {
                     case SIGN:
                         if (state instanceof Sign sign && SignPlayer.isPlayerSign(sign)) {
                             SignPlayer.createSignWithOwner(sign, blockSnapshot.ownerUuid(),
-                                    blockSnapshot.songHash() == -1 ? null : blockSnapshot.songHash(),
+                                    blockSnapshot.songHash(),
                                     restored -> restoreBlockPlayerState(restored, blockSnapshot));
                         }
                         break;
@@ -310,17 +310,17 @@ public final class ReloadPlaybackState {
         return Math.max(0, Math.min(index, restored.size() - 1));
     }
 
-    private int getCurrentSongHash(AbstractBlockPlayer player) {
+    private Integer getCurrentSongHash(AbstractBlockPlayer player) {
         return player.getPlayList() != null && player.getPlayList().getCurrent() != null
             ? player.getPlayList().getCurrent().getHash()
-            : -1;
+            : null;
     }
 
     // Invoked by the factory on the block's region as soon as its arrangement is ready.
     // A changed disc or removed playlist entry must start with its own playback state.
     private void restoreBlockPlayerState(AbstractBlockPlayer restored, BlockPlaybackSnapshot snapshot) {
-        int current = getCurrentSongHash(restored);
-        if (current == -1 || current != snapshot.songHash() || restored.isDestroyed()) {
+        Integer current = getCurrentSongHash(restored);
+        if (current == null || !current.equals(snapshot.songHash()) || restored.isDestroyed()) {
             return;
         }
         restored.setTick(restoredTick(snapshot.songHash(), current, snapshot.tick()));
@@ -355,7 +355,7 @@ public final class ReloadPlaybackState {
     //
     // paused does too: restoring a paused jukebox as playing made a silent disc start over on
     // /musicboxplus reload. The restore rebuilds a playing player, so the state has to be re-applied.
-    private record BlockPlaybackSnapshot(BlockPlaybackType type, Location location, int songHash, int tick,
+    private record BlockPlaybackSnapshot(BlockPlaybackType type, Location location, Integer songHash, int tick,
                                          java.util.UUID ownerUuid, boolean paused) {
     }
 

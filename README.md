@@ -54,14 +54,27 @@ MusicBoxPlus is a full rewrite of [MusicBox](https://github.com/Spliterash/Music
 | `/musicbox edit create <name>` | Create music | `musicboxplus.edit` |
 | `/musicbox edit gui` | Open the editor | `musicboxplus.edit` |
 | `/musicbox reload [all\|config\|lang\|songs\|gui\|database\|aliases]` | Reload plugin data | `musicboxplus.admin` |
-| `/musicbox backup` | Zip config, language files, songs and the SQLite database into `backups/` (keeps the newest 10) | `musicboxplus.admin` |
+| `/musicbox backup` | Zip config, songs, shop data and a SQLite snapshot into `backups/` (keeps the newest 10) | `musicboxplus.admin` |
+| `/musicbox backup verify [filename]` | Check the named backup ZIP or the latest one without extracting it | `musicboxplus.admin` |
 | `/musicbox export <player\|uuid>` | Write every song that player owns as `.nbs` into `exports/` | `musicboxplus.admin` |
 | `/musicbox doctor` | Read-only snapshot: database latency, schema version, library and cache sizes, module flags | `musicboxplus.admin` |
+| `/musicbox publish purchase list [page]` | List unsettled and unreadable player music purchases | `musicboxplus.admin` |
+| `/musicbox publish purchase <status\|refund> <id>` | Inspect a transaction or retry a confirmed refund failure | `musicboxplus.admin` |
 
-`backup` checkpoints SQLite's write-ahead log first, so the copied `data.db` really contains the
-newest writes. With MySQL the archive deliberately contains no database file — dump it with
-`mysqldump`. `doctor` never writes or reloads anything; it is meant to answer "why is it behaving
-like that" without reading logs.
+For SQLite, `backup` creates a consistent `data.db` snapshot. For MySQL, back up the database with `mysqldump`.
+To restore, stop the server and extract the archive into the plugin data folder. Remove SQLite WAL and
+SHM files left by the previous database before starting the restored server. If the configured shop directory
+is outside the plugin data folder, restore `_external/published-music/` to that configured directory.
+
+On upgrade, let the library load once before reorganizing files. Keep `song-identities.json`
+with the song library when moving or restoring the server. It preserves UUIDs and legacy keys
+across unambiguous moves of unchanged songs. Moving identical copies together or editing and
+moving a song in one step can prevent a match.
+
+Catalog purchases prepare all discs before charging and attempt to refund any undelivered portion.
+Check `purchase-journal/catalog/` against the economy provider using the transaction ID.
+The `publish purchase` commands cover player listings only. A refund can be retried only for
+`REFUND_DUE` while the buyer is online.
 
 ## Permissions
 

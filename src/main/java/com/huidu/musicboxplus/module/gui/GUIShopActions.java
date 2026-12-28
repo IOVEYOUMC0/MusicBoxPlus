@@ -1,5 +1,6 @@
 package com.huidu.musicboxplus.module.gui;
 
+import com.huidu.musicboxplus.MusicBox;
 import com.huidu.musicboxplus.common.config.GUIConfigManager;
 import com.huidu.musicboxplus.common.lang.Lang;
 import com.huidu.musicboxplus.common.utils.EconomyUtils;
@@ -17,9 +18,11 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 import com.huidu.musicboxplus.common.config.HotbarButtonConfig;
 import com.huidu.musicboxplus.common.config.ShopContainerPurchaseConfirmConfig;
@@ -39,38 +42,75 @@ final class GUIShopActions {
             logger.warning("Player is null for wrapper");
             return;
         }
-        double price = EconomyUtils.getDiscPrice();
-        if (EconomyUtils.cannotBuy(player, price)) {
-            return;
-        }
+        purchase(logger, player, List.of(musicBoxSong), EconomyUtils.getDiscPrice(), false);
+    }
+
+    private static void purchase(Logger logger, Player player, List<MusicBoxSong> songs,
+                                 double unitPrice, boolean bundle) {
+        UUID id = UUID.randomUUID();
         try {
-            ItemStack songStack = musicBoxSong.getSongStack();
-            if (songStack == null) {
-                logger.severe("Song stack is null for music: " + musicBoxSong.getName());
-                MessageUtils.send(player, Lang.ERROR_OCCURRED);
+            if (EconomyUtils.cannotBuy(player, DiscCheckout.amount(unitPrice, songs.size()))) {
                 return;
             }
-            // Take payment, then hand over. Giving the disc first and rolling it back on payment
-            // failure only works if the payment call returns; EconomyUtils.withdrawPlayer has no
-            // try/catch, so a throwing economy plugin skipped the rollback and left a free disc.
-            if (!EconomyUtils.buyNoMessage(player, price)) {
+            DiscReceipt receipt = new DiscReceipt(MusicBox.getInstance().getDataFolder().toPath()
+                    .resolve("purchase-journal").resolve("catalog"), id, player.getUniqueId(),
+                    songs.stream().map(MusicBoxSong::getHash).toList(), logger);
+            DiscCheckout.Result result = DiscCheckout.purchase(songs, unitPrice, MusicBoxSong::getSongStack,
+                    amount -> EconomyUtils.withdrawRequired(player, amount),
+                    disc -> deliver(player, disc, logger, id),
+                    amount -> EconomyUtils.depositPlayer(player, amount), receipt::append);
+            if (result.failure() != null) {
+                logger.log(Level.WARNING, "Disc purchase " + id + " for " + player.getUniqueId()
+                        + " reached " + result.phase(), result.failure());
+            }
+            if (result.phase() == DiscCheckout.Phase.DECLINED) {
                 MessageUtils.send(player, Lang.ERROR, "{message}", Lang.PAYMENT_FAILED.toString());
-                return;
+            } else if (result.phase() != DiscCheckout.Phase.COMPLETE) {
+                logger.severe("Check disc purchase " + id + " in purchase-journal/catalog with the economy logs. "
+                        + "Buyer=" + player.getUniqueId() + ", phase=" + result.phase()
+                        + ", charged total requested=" + result.total() + ", refund requested=" + result.refund());
+                MessageUtils.send(player, Lang.PURCHASE_REVIEW_REQUIRED, "{id}", id.toString());
+            } else if (result.delivered() == 0) {
+                MessageUtils.send(player, result.failure() == null ? Lang.NO_INVENTORY_SPACE : Lang.ERROR_OCCURRED);
+                if (result.refund() > 0) {
+                    MessageUtils.send(player, Lang.PURCHASE_REFUNDED);
+                }
+            } else if (!bundle) {
+                MessageUtils.send(player, Lang.DISC_PURCHASED, "{disc}", songs.getFirst().getName());
+            } else if (result.delivered() < songs.size()) {
+                MessageUtils.send(player, Lang.BUY_CONTAINER_PARTIAL,
+                        "{count}", String.valueOf(result.delivered()), "{total}", String.valueOf(songs.size()),
+                        "{price}", EconomyUtils.formatAmount(DiscCheckout.amount(unitPrice, result.delivered())),
+                        "{refund}", EconomyUtils.formatAmount(result.refund()));
+            } else {
+                MessageUtils.send(player, Lang.BUY_CONTAINER_SUCCESS,
+                        "{count}", String.valueOf(result.delivered()), "{price}", EconomyUtils.formatAmount(result.total()));
             }
-            HashMap<Integer, ItemStack> result = player.getInventory().addItem(songStack);
-            if (!result.isEmpty()) {
-                // Paid for but undeliverable: refund. This is the live failure path, not a
-                // formality -- addItem is what knows whether the disc merges into an existing
-                // partial stack, which an empty-slot pre-check would wrongly refuse.
-                EconomyUtils.depositPlayer(player, price);
-                MessageUtils.send(player, Lang.NO_INVENTORY_SPACE);
-                return;
-            }
-            MessageUtils.send(player, Lang.DISC_PURCHASED, "{disc}", musicBoxSong.getName());
-        } catch (Exception e) {
-            logger.severe("Failed to buy music: " + musicBoxSong.getName() + " for player: " + player.getName() + " - " + e.getMessage());
+        } catch (RuntimeException failure) {
+            logger.log(Level.SEVERE, "Disc purchase " + id + " failed for " + player.getUniqueId(), failure);
             MessageUtils.send(player, Lang.ERROR_OCCURRED);
         }
+    }
+
+    private static boolean deliver(Player player, ItemStack disc, Logger logger, UUID id) {
+        if (!player.isOnline()) return false;
+        var inventory = player.getInventory();
+        int before = countMatching(inventory.getStorageContents(), disc);
+        try {
+            // addItem may mutate its argument. Keep the original for the exceptional read-back.
+            return inventory.addItem(disc.clone()).isEmpty();
+        } catch (RuntimeException failure) {
+            logger.log(Level.WARNING, "Checking inventory after a disc delivery exception for " + id, failure);
+            return countMatching(inventory.getStorageContents(), disc) > before;
+        }
+    }
+
+    private static int countMatching(ItemStack[] storage, ItemStack disc) {
+        int count = 0;
+        for (ItemStack item : storage) {
+            if (item != null && item.isSimilar(disc)) count += item.getAmount();
+        }
+        return count;
     }
 
     static List<String> playerBuySongLore(Logger logger, Map<String, List<String>> loreCache, ShopLoreConfig shopLoreConfig, MusicBoxSong musicBoxSong) {
@@ -90,7 +130,7 @@ final class GUIShopActions {
         }
         try {
             int songCount = container.getAllSongCount();
-            double totalPrice = EconomyUtils.getDiscPrice() * songCount;
+            double totalPrice = DiscCheckout.amount(EconomyUtils.getDiscPrice(), songCount);
             String cacheKey = "buy_container_lore_" + container.getNameId() + "_" + songCount + "_" + totalPrice;
             ShopLoreConfig shopLoreConfig = GUIConfigManager.getInstance().getShopLoreConfig();
             return loreCache.computeIfAbsent(cacheKey, k -> replaceContainerPurchase(
@@ -123,7 +163,7 @@ final class GUIShopActions {
         }
 
         ShopContainerPurchaseConfirmConfig confirmConfig = GUIConfigManager.getInstance().getShopContainerPurchaseConfirmConfig();
-        double totalPrice = EconomyUtils.getDiscPrice() * songCount;
+        double totalPrice = DiscCheckout.amount(EconomyUtils.getDiscPrice(), songCount);
         double balance = EconomyUtils.getBalance(player);
         boolean canAfford = balance >= totalPrice;
         String title = replaceContainerPurchase(confirmConfig.getTitle(), container, songCount, totalPrice, balance, Math.max(0D, totalPrice - balance));
@@ -139,9 +179,13 @@ final class GUIShopActions {
             HotbarButtonConfig buttonConfig = confirmConfig.getButton(actionButton);
             if (buttonConfig != null) {
                 ItemStack item = createConfirmItem(buttonConfig, container, songCount, totalPrice, balance, canAfford);
+                AtomicBoolean confirmed = new AtomicBoolean();
                 gui.addItem(actionSlot, item, new ClickAction(() -> {
                     if (canAfford) {
-                        buyAllContainer(logger, playerWrapper, container);
+                        if (confirmed.compareAndSet(false, true)) {
+                            gui.removeItem(actionSlot);
+                            buyAllContainer(logger, playerWrapper, container, songCount, totalPrice);
+                        }
                     } else {
                         sendNoMoney(player, totalPrice, balance);
                     }
@@ -166,7 +210,8 @@ final class GUIShopActions {
         gui.open(player);
     }
 
-    static void buyAllContainer(Logger logger, PlayerWrapper playerWrapper, FullSongContainer container) {
+    private static void buyAllContainer(Logger logger, PlayerWrapper playerWrapper, FullSongContainer container,
+                                        int quotedCount, double quotedPrice) {
         if (playerWrapper == null || container == null) {
             return;
         }
@@ -184,7 +229,10 @@ final class GUIShopActions {
 
         int songCount = songs.size();
         double pricePerDisc = EconomyUtils.getDiscPrice();
-        double totalPrice = pricePerDisc * songCount;
+        if (quotedCount != songCount || quotedPrice != DiscCheckout.amount(pricePerDisc, songCount)) {
+            MessageUtils.send(player, Lang.BUY_CONTAINER_CHANGED);
+            return;
+        }
 
         int emptySlots = countEmptySlots(player);
         if (emptySlots < songCount) {
@@ -195,39 +243,7 @@ final class GUIShopActions {
             return;
         }
 
-        if (!EconomyUtils.hasMoney(player, totalPrice)) {
-            sendNoMoney(player, totalPrice, EconomyUtils.getBalance(player));
-            return;
-        }
-
-        if (!EconomyUtils.buyNoMessage(player, totalPrice)) {
-            MessageUtils.send(player, Lang.ERROR, "{message}", Lang.PAYMENT_FAILED.toString());
-            return;
-        }
-
-        int successCount = 0;
-        for (MusicBoxSong song : songs) {
-            try {
-                ItemStack songStack = song.getSongStack();
-                if (songStack == null) {
-                    continue;
-                }
-                HashMap<Integer, ItemStack> leftover = player.getInventory().addItem(songStack);
-                // The player already paid for every disc up front, so anything that
-                // didn't fit must not be discarded — drop it at their feet instead.
-                for (ItemStack overflow : leftover.values()) {
-                    player.getWorld().dropItem(player.getLocation(), overflow);
-                }
-                successCount++;
-            } catch (Exception e) {
-                logger.warning("Failed to give disc " + song.getName() + " - " + e.getMessage());
-            }
-        }
-
-        MessageUtils.send(player, Lang.BUY_CONTAINER_SUCCESS,
-            "{count}", String.valueOf(successCount),
-            "{price}", EconomyUtils.formatAmount(totalPrice)
-        );
+        purchase(logger, player, songs, pricePerDisc, true);
     }
 
     private static List<String> replacePrice(List<String> lore, double price) {

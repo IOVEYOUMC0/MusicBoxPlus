@@ -32,6 +32,7 @@ implements TabExecutor {
     }
 
     private volatile Registry registry;
+    private final BackupExecutor backupExecutor = new BackupExecutor();
 
     private Map<String, SubCommand> getSubCommands() {
         MusicBox plugin = MusicBox.getInstance();
@@ -104,7 +105,7 @@ implements TabExecutor {
             subs.put("edit", new EditExecutor());
         }
         // Operator tooling: not tied to a gameplay module, so it is always available to admins.
-        subs.put("backup", new BackupExecutor());
+        subs.put("backup", backupExecutor);
         subs.put("export", new ExportExecutor());
         subs.put("doctor", new DoctorExecutor());
         return subs;

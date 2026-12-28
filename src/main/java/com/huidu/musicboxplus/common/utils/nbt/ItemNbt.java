@@ -7,10 +7,6 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
 import com.huidu.musicboxplus.MusicBox;
 
-// Integer tags on item meta, which is the whole of what this plugin stores on an item.
-//
-// Was a factory plus a one-implementation interface plus a constants holder plus the
-// implementation, 101 lines across four files, for two call sites.
 public final class ItemNbt {
 
     // NamespacedKey runs regex validation per construction; cache the few keys used.
@@ -27,6 +23,14 @@ public final class ItemNbt {
     // once, rather than doing a clone plus a meta round trip per key.
     public static void set(ItemMeta meta, String key, int value) {
         meta.getPersistentDataContainer().set(key(key), PersistentDataType.INTEGER, value);
+    }
+
+    public static void setSongId(ItemMeta meta, java.util.UUID id) {
+        meta.getPersistentDataContainer().set(key("song_uuid"), PersistentDataType.STRING, id.toString());
+    }
+
+    public static String getSongId(ItemMeta meta) {
+        return meta.getPersistentDataContainer().get(key("song_uuid"), PersistentDataType.STRING);
     }
 
     // Meta-based read for the same reason: findByItem scans chests and would otherwise clone the

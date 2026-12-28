@@ -7,11 +7,16 @@ import com.huidu.musicboxplus.common.utils.AsyncTaskManager;
 import com.huidu.musicboxplus.common.utils.LogLocale;
 import com.huidu.musicboxplus.common.utils.MessageUtils;
 import com.huidu.musicboxplus.common.utils.scheduler.Scheduler;
+import com.huidu.musicboxplus.core.backup.BackupService;
 import com.huidu.musicboxplus.core.db.DatabaseLoader;
 import com.huidu.musicboxplus.module.command.SubCommand;
+import com.huidu.musicboxplus.module.edit.publish.PublishedMusicManager;
+import net.kyori.adventure.text.Component;
 import org.bukkit.command.CommandSender;
 
 import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -35,45 +40,81 @@ public class BackupExecutor implements SubCommand {
     @Override
     public void execute(CommandSender sender, String[] args) {
         MusicBox plugin = MusicBox.getInstance();
+        boolean verify = args.length > 0 && args[0].equalsIgnoreCase("verify");
+        if (args.length > 2 || (args.length > 0 && !verify)) {
+            sender.sendMessage(Component.text("/musicbox backup [verify [musicbox-backup-YYYYMMDD-HHMMSS.zip]]"));
+            return;
+        }
         if (!running.compareAndSet(false, true)) {
             MessageUtils.send(sender, Lang.BACKUP_RUNNING);
             return;
         }
-        MessageUtils.send(sender, Lang.BACKUP_STARTED);
+        if (!verify) {
+            MessageUtils.send(sender, Lang.BACKUP_STARTED);
+        }
 
         AsyncTaskManager.runAsync(() -> {
             try {
-                boolean mysql = DatabaseLoader.isInitialized() && DatabaseLoader.getBase().isMySQL();
-                boolean checkpointed = !mysql
-                        && DatabaseLoader.isInitialized()
-                        && DatabaseLoader.getBase().checkpointForBackup();
-                if (!mysql && !checkpointed) {
-                    // Not fatal, but the archive may then be missing the newest writes, and saying
-                    // "backup created" without that caveat is how people end up with a useless file.
-                    plugin.getLogger().warning(LogLocale.text(plugin,
-                            "Backup created without a SQLite WAL checkpoint; recent writes may be missing",
-                            "备份未完成 SQLite WAL checkpoint，最近写入可能缺失"));
-                }
+                var database = DatabaseLoader.getBase();
                 File dataFolder = plugin.getDataFolder();
                 File backupDir = new File(dataFolder, "backups");
-                var result = com.huidu.musicboxplus.core.backup.BackupService.create(
-                        dataFolder, backupDir, mysql, KEEP);
-                Scheduler.global(() -> report(sender, result));
+                if (verify) {
+                    boolean mysql = database.isMySQL();
+                    Path verified = BackupService.verify(backupDir.toPath(), args.length == 2 ? args[1] : null, !mysql);
+                    respond(sender, () -> {
+                        String message = LogLocale.text(plugin, "Verified backup ZIP ", "已校验备份压缩包 ");
+                        sender.sendMessage(Component.text(message + verified.getFileName()));
+                        if (mysql) {
+                            MessageUtils.send(sender, Lang.BACKUP_MYSQL_NOTE);
+                        }
+                    });
+                    return;
+                }
+                File publishedFolder = PublishedMusicManager.resolvePublishedFolder(plugin);
+                BackupService.BackupResult result;
+                if (database.isMySQL()) {
+                    result = BackupService.create(dataFolder, backupDir, publishedFolder, null, KEEP);
+                } else {
+                    Files.createDirectories(backupDir.toPath());
+                    Path scratch = Files.createTempDirectory(backupDir.toPath(), ".sqlite-snapshot-");
+                    Path snapshot = scratch.resolve("data.db");
+                    try {
+                        database.snapshotSqlite(snapshot);
+                        result = BackupService.create(dataFolder, backupDir, publishedFolder, snapshot, KEEP);
+                    } finally {
+                        try {
+                            Files.deleteIfExists(snapshot);
+                            Files.deleteIfExists(scratch);
+                        } catch (java.io.IOException cleanupFailure) {
+                            plugin.getLogger().log(java.util.logging.Level.WARNING,
+                                    "Could not clean up the SQLite backup snapshot", cleanupFailure);
+                        }
+                    }
+                }
+                respond(sender, () -> report(sender, result));
             } catch (Exception failure) {
                 plugin.getLogger().log(java.util.logging.Level.SEVERE, "Backup failed", failure);
-                Scheduler.global(() -> MessageUtils.send(sender, Lang.BACKUP_FAILED,
+                respond(sender, () -> MessageUtils.send(sender, Lang.BACKUP_FAILED,
                         "{error}", String.valueOf(failure.getMessage())));
             } finally {
                 running.set(false);
             }
         }, () -> {
             running.set(false);
-            Scheduler.global(() -> MessageUtils.send(sender, Lang.BACKUP_QUEUE_FULL));
+            respond(sender, () -> MessageUtils.send(sender, Lang.BACKUP_QUEUE_FULL));
         });
     }
 
+    private static void respond(CommandSender sender, Runnable action) {
+        if (sender instanceof org.bukkit.entity.Player player) {
+            Scheduler.entity(player, action);
+        } else {
+            Scheduler.global(action);
+        }
+    }
+
     private void report(CommandSender sender,
-                        com.huidu.musicboxplus.core.backup.BackupService.BackupResult result) {
+                        BackupService.BackupResult result) {
         double megabytes = result.bytes() / (1024.0 * 1024.0);
         MessageUtils.send(sender, Lang.BACKUP_CREATED,
                 "{path}", String.valueOf(result.archive()),
@@ -99,6 +140,7 @@ public class BackupExecutor implements SubCommand {
 
     @Override
     public List<String> tabComplete(CommandSender sender, String[] args) {
-        return List.of();
+        return args.length == 1 && "verify".startsWith(args[0].toLowerCase(java.util.Locale.ROOT))
+                ? List.of("verify") : List.of();
     }
 }

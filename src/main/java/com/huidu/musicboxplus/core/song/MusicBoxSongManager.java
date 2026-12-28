@@ -12,6 +12,9 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -83,7 +86,7 @@ public final class MusicBoxSongManager {
         if (!isLoading.compareAndSet(false, true)) {
             return CompletableFuture.failedFuture(new IllegalStateException("Songs are already loading"));
         }
-        isLoaded.set(false);
+        boolean previouslyLoaded = isLoaded.getAndSet(false);
         long startTime = System.currentTimeMillis();
         try {
             CompiledSongCache.clear();
@@ -103,7 +106,7 @@ public final class MusicBoxSongManager {
             }, executor)
                     .thenComposeAsync(newRoot -> newRoot.loadAsync(rootFolder).thenApply(unused -> newRoot), executor)
                     .thenAcceptAsync(newRoot -> {
-                        CatalogSnapshot<MusicBoxSongContainer, MusicBoxSong> catalog = buildCatalog(newRoot);
+                        CatalogSnapshot<MusicBoxSongContainer, MusicBoxSong> catalog = buildCatalog(newRoot, rootFolder.toPath());
                         publishCatalog(catalog);
                         isLoaded.set(true);
                         long elapsed = System.currentTimeMillis() - startTime;
@@ -113,7 +116,7 @@ public final class MusicBoxSongManager {
                     }, executor).whenComplete((unused, ex) -> {
                         try {
                             if (ex != null) {
-                                isLoaded.set(false);
+                                isLoaded.set(previouslyLoaded);
                                 Throwable cause = ex instanceof java.util.concurrent.CompletionException && ex.getCause() != null ? ex.getCause() : ex;
                                 MusicBox.getInstance().getLogger().severe(com.huidu.musicboxplus.common.utils.LogLocale.text(
                                         MusicBox.getInstance(), "Failed to load songs: " + cause.getMessage(), "加载歌曲失败: " + cause.getMessage()));
@@ -124,27 +127,47 @@ public final class MusicBoxSongManager {
                     });
         } catch (RuntimeException | Error ex) {
             // Executor lookup/submission can throw before a completion stage exists.
+            isLoaded.set(previouslyLoaded);
             isLoading.set(false);
             throw ex;
         }
     }
 
-    private static CatalogSnapshot<MusicBoxSongContainer, MusicBoxSong> buildCatalog(MusicBoxSongContainer root) {
+    private static CatalogSnapshot<MusicBoxSongContainer, MusicBoxSong> buildCatalog(MusicBoxSongContainer root, Path folder) {
         List<MusicBoxSong> songs = new ArrayList<>(root.getAllSongs());
         Map<String, MusicBoxSong> names = new HashMap<>();
         Map<String, MusicBoxSong> lowerNames = new HashMap<>();
         Map<Integer, MusicBoxSong> hashes = new HashMap<>();
+        Map<UUID, MusicBoxSong> ids = new HashMap<>();
+        Map<String, SongIdentityRegistry.Source> files = new LinkedHashMap<>();
+        Path realRoot;
+        var plugin = MusicBox.getInstance();
+        Path index = plugin.getDataFolder().toPath().resolve("song-identities.json");
+        Map<String, SongIdentityRegistry.Identity> identities;
+        try {
+            if (!catalogRef.get().ids.isEmpty() && java.nio.file.Files.notExists(index)) {
+                throw new IOException("The active catalog's identity index is missing");
+            }
+            realRoot = folder.toRealPath();
+            for (MusicBoxSong song : songs) {
+                String path = song.libraryPath(realRoot);
+                if (files.putIfAbsent(path, song.catalogSource()) != null) {
+                    throw new IOException("Duplicate catalog path " + path);
+                }
+            }
+            identities = SongIdentityRegistry.reconcile(index, files, plugin.getLogger()::warning);
+        } catch (IOException failure) {
+            throw new UncheckedIOException("Cannot reconcile " + index + ". Check or restore the index before reloading.", failure);
+        }
         for (MusicBoxSong song : songs) {
+            var identity = identities.get(song.libraryPath(realRoot));
+            song.bindIdentity(identity);
+            ids.put(identity.id(), song);
             names.put(song.getName(), song);
             lowerNames.put(song.getName().toLowerCase(Locale.ROOT), song);
-            MusicBoxSong previous = hashes.put(song.getHash(), song);
-            if (previous != null && previous != song) {
-                MusicBox.getInstance().getLogger().warning(
-                        "歌曲哈希碰撞: \"" + previous.getName() + "\" 与 \"" + song.getName()
-                                + "\" 的路径哈希相同 (" + song.getHash() + ")，前者将无法通过唱片恢复");
-            }
+            hashes.put(song.getHash(), song);
         }
-        return new CatalogSnapshot<>(root, songs, names, lowerNames, hashes,
+        return new CatalogSnapshot<>(root, songs, names, lowerNames, hashes, ids,
                 buildKeywordIndex(songs), catalogRef.get().cacheCapacity);
     }
 
@@ -221,6 +244,12 @@ public final class MusicBoxSongManager {
         ItemMeta meta = stack.getItemMeta();
         if (meta == null) {
             return Optional.empty();
+        }
+        // A new disc carries both keys. Never redirect a missing UUID to an unrelated song
+        // that happens to own its old integer key in another library.
+        String songId = ItemNbt.getSongId(meta);
+        if (songId != null) {
+            return catalogRef.get().findById(songId);
         }
         // getOptional, not get: a song hash of 0 is a real hash, and the 0 fallback made such a disc
         // indistinguishable from an untagged one (it fell through to the player-music lookup).

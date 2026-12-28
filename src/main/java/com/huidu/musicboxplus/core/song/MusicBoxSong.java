@@ -29,6 +29,9 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
     private final float speed;
     private volatile SongTiming timing;
     private final int hash;
+    private SongIdentityRegistry.Source source;
+    // Bound once on the catalog loader, before publication through the atomic snapshot.
+    private SongIdentityRegistry.Identity catalogIdentity;
     // Disc/database hash remains stable, but compiled content belongs to this exact generation.
     private final long compiledIdentity = CompiledSongCache.newIdentity();
     private final Set<String> aliases = new HashSet<String>();
@@ -65,15 +68,13 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
         this.playerMusic = null;
         this.file = songFile;
         this.container = container;
-        // Hashed on the path RELATIVE to the songs folder, not the full path. The full path
-        // contains the plugin's data-folder name, so renaming the plugin -- or moving the songs
-        // folder -- changed every hash, and the hash is the identity stored in every disc's NBT
-        // and in the playlist/sign/recent-song tables. Relative, it survives both.
+        // Retain the old path key until the registry binds this scan to a persistent key.
         this.hash = relativeSongPath(songFile).hashCode();
         RawNbsSong song;
         try {
-        // Read only the header (title/length/speed/author) and skip note parsing; library loading is much faster.
-            song = NbsReader.readMetadata(this.file.toPath());
+            byte[] data = SongIdentityRegistry.readFile(songFile.toPath());
+            song = NbsReader.readMetadata(data);
+            this.source = SongIdentityRegistry.Source.of(hash, data);
         } catch (IOException e) {
             throw new SongNullException("Song can't be loaded: " + e.getMessage());
         }
@@ -312,6 +313,9 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
             ItemModelHelper.applyItemModel(meta, this.resolveItemModel(songItemConfig));
         }
         ItemNbt.set(meta, "song_hash", this.getHash());
+        if (catalogIdentity != null) {
+            ItemNbt.setSongId(meta, catalogIdentity.id());
+        }
         if (glow) {
             ItemUtils.applyGlow(meta);
         }
@@ -429,8 +433,25 @@ public class MusicBoxSong implements com.huidu.musicboxplus.api.song.MusicBoxSon
         return this.speed;
     }
 
+    String libraryPath(java.nio.file.Path realRoot) {
+        // Traversal returns paths under the resolved root, even across a Windows junction.
+        return realRoot.relativize(file.toPath()).toString().replace(File.separatorChar, '/');
+    }
+
+    SongIdentityRegistry.Source catalogSource() {
+        return source;
+    }
+
+    void bindIdentity(SongIdentityRegistry.Identity identity) {
+        if (playerMusic != null || catalogIdentity != null) {
+            throw new IllegalStateException("Only unpublished file songs can receive a catalog identity");
+        }
+        catalogIdentity = Objects.requireNonNull(identity);
+        source = null;
+    }
+
     public int getHash() {
-        return this.hash;
+        return catalogIdentity == null ? hash : catalogIdentity.key();
     }
 
     public Set<String> getAliases() {
