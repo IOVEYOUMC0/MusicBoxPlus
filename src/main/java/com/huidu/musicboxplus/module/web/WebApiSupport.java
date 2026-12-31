@@ -72,6 +72,7 @@ final class WebApiSupport {
         setCorsHeaders(exchange);
         applySecurityHeaders(exchange);
         exchange.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
         // Song payloads with thousands of notes compress extremely well; only pay for it when
         // the client asks and the payload is big enough to matter.
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
@@ -200,7 +201,7 @@ final class WebApiSupport {
             exchange.getResponseHeaders().set("Access-Control-Allow-Origin", "null");
         }
         exchange.getResponseHeaders().set("Access-Control-Allow-Methods", CORS_METHODS);
-        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", CORS_HEADERS + ", X-CSRF-Token");
+        exchange.getResponseHeaders().set("Access-Control-Allow-Headers", CORS_HEADERS + ", X-CSRF-Token, X-Music-Revision");
         exchange.getResponseHeaders().set("Access-Control-Allow-Credentials", "true");
         exchange.getResponseHeaders().set("Vary", "Origin");
     }
@@ -422,17 +423,32 @@ final class WebApiSupport {
         }
     }
 
-    Map<String, Object> buildMusicPayload(PlayerMusic snapshot) {
+    void revisionConflict(HttpExchange exchange) throws IOException {
+        writeJsonResponse(exchange, HttpStatus.CONFLICT, Map.of("error", "stale_revision"));
+    }
+
+    Map<String, Object> musicMetadata(PlayerMusic snapshot, String revision) {
         Map<String, Object> data = new java.util.HashMap<>();
+        data.put("revision", revision);
         data.put("id", snapshot.getUniqueId().toString());
         data.put("title", snapshot.getName());
         data.put("tempo", snapshot.getBpm());
         data.put("beatSubdivision", snapshot.getBeatSubdivision());
         data.put("timeSignature", snapshot.getTimeSignature().toString());
         data.put("description", snapshot.getDescription());
+        return data;
+    }
+
+    WebEditorSession.EditBounds editBounds(WebEditorSession session, PlayerMusic snapshot) {
+        return session.includeSongBounds(getMaxPitchForMusic(snapshot), getMaxTickForMusic(snapshot));
+    }
+
+    Map<String, Object> buildMusicPayload(WebEditorSession session, PlayerMusic snapshot) {
+        Map<String, Object> data = musicMetadata(snapshot, snapshot.contentRevision());
+        var bounds = editBounds(session, snapshot);
         data.put("totalNotes", snapshot.getNoteCount());
-        data.put("maxTicks", getMaxTickForMusic(snapshot));
-        data.put("maxPitch", getMaxPitchForMusic(snapshot));
+        data.put("maxTicks", bounds.maxTicks());
+        data.put("maxPitch", bounds.maxPitch());
 
         List<Map<String, Object>> notes = new ArrayList<>(snapshot.getNoteCount());
         for (MusicNote note : snapshot.getNotes()) {

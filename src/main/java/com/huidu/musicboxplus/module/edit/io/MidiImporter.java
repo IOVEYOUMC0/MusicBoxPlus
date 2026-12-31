@@ -5,12 +5,15 @@ import com.huidu.musicboxplus.core.nbs.RawNbsSong;
 import com.huidu.musicboxplus.module.edit.MusicNote;
 import com.huidu.musicboxplus.module.edit.NotePitchMapper;
 import com.huidu.musicboxplus.module.edit.PlayerMusic;
-import com.huidu.musicboxplus.module.edit.PlayerMusicManager;
 import org.bukkit.entity.Player;
 
 import javax.sound.midi.*;
+import java.io.BufferedInputStream;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.util.*;
 
 public class MidiImporter {
@@ -52,31 +55,36 @@ public class MidiImporter {
     }
 
     public ImportResult importFromFile(File file, String author, UUID authorUUID) throws IOException {
-        checkImportSize(file, MusicFileImporter.MAX_IMPORT_FILE_BYTES);
-        Sequence sequence;
-        try {
-            sequence = MidiSystem.getSequence(file);
-        } catch (InvalidMidiDataException e) {
-            throw new IOException("Failed to parse MIDI file", e);
-        }
-
-        if (sequence == null) {
-            throw new IOException("Failed to parse MIDI file");
-        }
-        if (sequence.getDivisionType() != Sequence.PPQ) {
-            throw new IOException("Unsupported MIDI division type");
-        }
-
-        return convertToPlayerMusic(sequence, author, authorUUID, file.getName());
+        var result = parseFromFile(file, author, authorUUID);
+        // Only callers of this legacy API also request the converted NBS model.
+        var conversion = NoteBlockSongConverter.fromPlayerMusic(result.music());
+        var warnings = new ArrayList<>(result.warnings());
+        warnings.addAll(conversion.warnings());
+        MusicFileImporter.saveNewMusic(result.music());
+        return new ImportResult(result.music(), conversion.song(), warnings);
     }
 
-    // Parses a MIDI file into a raw NBS song without touching the player-music database, unlike
-    // importFromFile. Used by the server-side MIDI to NBS auto-conversion.
-    public RawNbsSong parseToSong(File file) throws IOException {
+    MusicFileImporter.ImportResult parseFromFile(File file, String author, UUID authorUUID) throws IOException {
+        return convertToPlayerMusic(readSequence(file), author, authorUUID, file.getName());
+    }
+
+    MusicFileImporter.ImportResult parseFromBytes(byte[] bytes, String fileName, String author, UUID authorUUID) throws IOException {
+        // MusicFileImporter has already checked the upload size. No scratch file or generated title.
+        return convertToPlayerMusic(readSequence(new ByteArrayInputStream(bytes)), author, authorUUID, fileName);
+    }
+
+    private Sequence readSequence(File file) throws IOException {
         checkImportSize(file, MusicFileImporter.MAX_IMPORT_FILE_BYTES);
+        // MIDI readers can probe and reset the stream before decoding.
+        try (var in = new BufferedInputStream(Files.newInputStream(file.toPath()))) {
+            return readSequence(in);
+        }
+    }
+
+    private Sequence readSequence(InputStream in) throws IOException {
         Sequence sequence;
         try {
-            sequence = MidiSystem.getSequence(file);
+            sequence = MidiSystem.getSequence(in);
         } catch (InvalidMidiDataException e) {
             throw new IOException("Failed to parse MIDI file", e);
         }
@@ -86,30 +94,26 @@ public class MidiImporter {
         if (sequence.getDivisionType() != Sequence.PPQ) {
             throw new IOException("Unsupported MIDI division type");
         }
+        return sequence;
+    }
+
+    // Used by the server-side MIDI to NBS auto-conversion.
+    public RawNbsSong parseToSong(File file) throws IOException {
+        Sequence sequence = readSequence(file);
         PlayerMusic music = buildPlayerMusic(sequence, "MusicBox", new UUID(0L, 0L), file.getName(), new ArrayList<>());
         return NoteBlockSongConverter.fromPlayerMusic(music).song();
     }
 
-    private ImportResult convertToPlayerMusic(Sequence sequence, String author, UUID authorUUID, String fileName) throws IOException {
+    private MusicFileImporter.ImportResult convertToPlayerMusic(Sequence sequence, String author, UUID authorUUID, String fileName) throws IOException {
         List<String> warnings = new ArrayList<>();
         PlayerMusic music = buildPlayerMusic(sequence, author, authorUUID, fileName, warnings);
 
-        if (!PlayerMusicManager.getInstance().saveMusicSync(music)) {
-            // saveMusicSync caches the song before writing, so a failed write leaves it visible in the
-            // player's library (and in the editor's "my music" list) with nothing behind it.
-            PlayerMusicManager.getInstance().discardUnsavedMusic(music);
-            throw new IllegalStateException("Failed to save imported music");
-        }
-
-        NoteBlockSongConverter.ConversionResult conversionResult = NoteBlockSongConverter.fromPlayerMusic(music);
-        warnings.addAll(conversionResult.warnings());
-
-        DebugLogger.debug("MIDI import completed: " + music.getName() + ", notes: " + music.getNoteCount());
-        return new ImportResult(music, conversionResult.song(), warnings);
+        return new MusicFileImporter.ImportResult(music, MusicFileImporter.ImportFormat.MIDI, List.copyOf(warnings));
     }
 
     private PlayerMusic buildPlayerMusic(Sequence sequence, String author, UUID authorUUID, String fileName, List<String> warnings) throws IOException {
-        String name = fileName.replaceAll("\\.[^.]+$", "");
+        String name = fileName == null ? "" : fileName.replaceAll("\\.[^.]+$", "");
+        if (name.isBlank()) name = "imported";
         PlayerMusic music = new PlayerMusic(name, author, authorUUID);
 
         int resolution = Math.max(1, sequence.getResolution());
@@ -320,9 +324,11 @@ public class MidiImporter {
         return bestCandidate;
     }
 
-    private int convertMidiTickToEditorTick(long midiTick, int resolution, int beatSubdivision) {
-        double editorTick = midiTick * (double) beatSubdivision / resolution;
-        return Math.max(0, (int) Math.round(editorTick));
+    static int convertMidiTickToEditorTick(long midiTick, int resolution, int beatSubdivision) throws IOException {
+        long tick = Math.round(midiTick * (double) beatSubdivision / resolution);
+        // The editor stores an exclusive end tick, so tick + 1 must also fit in an int.
+        if (tick >= Integer.MAX_VALUE) throw new IOException("Imported MIDI exceeds the editor tick limit");
+        return (int) Math.max(0, tick);
     }
 
     private int convertMidiKeyToPitch(int midiKey) {

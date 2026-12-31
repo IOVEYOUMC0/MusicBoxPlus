@@ -14,25 +14,25 @@ class MusicEditStatusTest {
 
     @Test
     void pitchRangeCoversTheVisibleRowsInclusively() {
-        // Four rows from C4 (48): 48,49,50,51.
-        assertEquals("C5 - D#5", MusicEditStatus.pitchRange(48, 4, 119));
+        // Four rows starting at editor pitch 48 cover MIDI keys 102 to 105.
+        assertEquals("F#7 - A7", MusicEditStatus.pitchRange(48, 4, 119));
     }
 
     @Test
     void pitchRangeStopsAtTheHighestReachablePitch() {
         // Two rows of room left below maxPitch 48.
-        assertEquals("C5 - C5", MusicEditStatus.pitchRange(48, 4, 48));
-        assertEquals("A#4 - C5", MusicEditStatus.pitchRange(46, 4, 48));
+        assertEquals("F#7 - F#7", MusicEditStatus.pitchRange(48, 4, 48));
+        assertEquals("E7 - F#7", MusicEditStatus.pitchRange(46, 4, 48));
     }
 
     @Test
     void pitchRangeNeverStartsBelowZero() {
-        assertEquals("C1 - D#1", MusicEditStatus.pitchRange(-5, 4, 119));
+        assertEquals("F#3 - A3", MusicEditStatus.pitchRange(-5, 4, 119));
     }
 
     @Test
     void aWindowAboveTheRangeCollapsesInsteadOfPrintingAReversedRange() {
-        assertEquals("C6 - C6", MusicEditStatus.pitchRange(60, 4, 48),
+        assertEquals("F#8 - F#8", MusicEditStatus.pitchRange(60, 4, 48),
                 "maxPitch shrunk below the offset; a reversed range would be nonsense");
     }
 
@@ -59,7 +59,7 @@ class MusicEditStatusTest {
         }
         assertEquals(8, byKey.size(), "every key must appear exactly once");
         assertEquals("48", byKey.get("{pitchOffset}"));
-        assertEquals("C5 - D#5", byKey.get("{pitchRange}"));
+        assertEquals("F#7 - A7", byKey.get("{pitchRange}"));
         assertEquals("1", byKey.get("{tickOffset}"));
         assertEquals("7 - 13", byKey.get("{tickRange}"));
         assertEquals("120", byKey.get("{bpm}"));

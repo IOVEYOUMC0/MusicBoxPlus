@@ -49,6 +49,14 @@ class NotePitchMapperTest {
     }
 
     @Test
+    void noteLabelsUseTheSameOctavesAsMidiAndTheWebPiano() {
+        assertEquals("F#3", MusicNote.getNoteName(0));
+        assertEquals("C4", MusicNote.getNoteName(NotePitchMapper.midiKeyToEditorPitch(60)));
+        assertEquals("A4", MusicNote.getNoteName(NotePitchMapper.midiKeyToEditorPitch(69)));
+        assertEquals("F#5", MusicNote.getNoteName(24));
+    }
+
+    @Test
     void midiKeyMapsRelativeToA0() {
         // 21 (MIDI A0) + 33 (Minecraft min) == editor pitch 0
         assertEquals(0, NotePitchMapper.midiKeyToEditorPitch(21 + NotePitchMapper.MINECRAFT_MIN_NBS_KEY));

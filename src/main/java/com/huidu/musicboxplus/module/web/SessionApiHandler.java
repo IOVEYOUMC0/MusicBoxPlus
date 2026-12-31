@@ -49,6 +49,9 @@ final class SessionApiHandler implements HttpHandler {
                 Map<String, Object> response = new HashMap<>();
                 response.put("status", "ok");
                 response.put("expiresAt", session.getExpiresAt());
+                // Each completed session request restarts the idle timeout. An absolute
+                // timestamp from page load alone would lock out an actively saving editor.
+                response.put("idleTimeoutSeconds", support.config().getSessionTimeout() * 60L);
                 response.put("csrfToken", session.getCsrfToken());
                 support.writeJsonResponse(exchange, HttpStatus.OK, response);
             } else {

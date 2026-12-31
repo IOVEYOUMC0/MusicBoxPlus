@@ -88,6 +88,18 @@ The `publish purchase` commands cover player listings only. A refund can be retr
 
 Snapshots retain up to 4096 playlist entries, prioritizing the current and following songs, plus up to 32 pending requests. Move the server’s player data when migrating servers. It holds resume preferences and snapshots and is outside the plugin backup.
 
+## Web editor
+
+Enable `modules.editor`, `modules.webEditor` and `web.enabled` in `config.yml`. Use `/musicbox edit web <song name>` to get an editing link. On narrow screens the instrument and properties panels open from the bar above the piano roll.
+
+- **Draw and select** by tapping or dragging across empty cells. Right-drag or use the eraser to remove notes. Drag a rectangle with the selection tool or hold Ctrl, ⌘ or Alt and click to select multiple notes. Drag selected notes or use the arrow keys to move them. Ctrl and the left or right arrow move one beat.
+- **Change instruments** by choosing one from the searchable list and using Replace, Add or Remove in the properties panel. Each note keeps at least one instrument. Undo reverts a batch in one step.
+- **Navigate and preview** by clicking the ruler or entering a tick in the footer. Paste starts at that position and shifts the group forward to avoid collisions. Click a piano key to audition a pitch, press Space to play or pause, and use Ctrl plus the wheel to zoom at the pointer. Browser playback uses synthesized sounds. Preview speed leaves the saved BPM unchanged.
+- **Save and recover** with Ctrl or ⌘ plus S. Each tab keeps a separate local draft for 24 hours. If another tab saves first, autosave pauses. You can download a JSON copy, keep your edits or load the server version. The editor also offers a download when browser storage is unavailable.
+- **Import and back up** from the Import dialog. Download a JSON copy for reference. Only NBS and MIDI files can be imported. Import immediately replaces and saves the current song and clears undo history. An empty import cannot clear existing notes. MIDI uploads use the original file name. The piano labels align with MIDI, with pitch 0 at F♯3.
+
+Reopen the link after upgrading. If you override editor assets, review `web/index.html`, `web/css/style.css` and `web/js/app.js` together. See [ARCHITECTURE.md](ARCHITECTURE.md#web-editor-module) for the save and import protocol.
+
 ## Permissions
 
 | Permission | Description | Default |

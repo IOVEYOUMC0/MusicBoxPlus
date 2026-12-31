@@ -200,6 +200,11 @@ public class PlayerMusic implements com.huidu.musicboxplus.core.song.PlayerMusic
         return createdAt;
     }
 
+    /** Changes with content even when multiple saves share the same millisecond. */
+    public synchronized String contentRevision() {
+        return SongContentFingerprint.of(this).song();
+    }
+
     public synchronized long getUpdatedAt() {
         return updatedAt;
     }

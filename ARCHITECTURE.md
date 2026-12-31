@@ -70,11 +70,32 @@ directly.
   (server-path + multipart file import), `InstrumentApiHandler`, `SessionApiHandler`,
   `SettingsApiHandler`. `WebAssetHandler` serves the bundled front-end (and any overrides under
   `plugins/MusicBox/web/`) with gzip, ETag/304 and a bounded cache.
-- The front-end (`resources/web`) is a single-file piano-roll editor. Cell events are delegated
-  to the note grid container instead of one listener per cell, so large songs (64x120 grid) do
-  not attach tens of thousands of handlers. Grid scroll reuses the rendered cells (only the
-  data-tick each cell points at is re-decorated), and zoom (Ctrl+wheel) is merged to one render
-  per animation frame. Playback speed and a metronome pulse are client-side only.
+- The piano roll in `resources/web` measures the available columns and renders the visible pitch
+  rows with a small margin. Delegated pointer handlers use the same coordinates as the ruler,
+  playhead and selection. Scrolling reuses buttons and zoom updates are batched per frame.
+  `maxTickLimit` comes from the server, while `maxTicks` tracks the current display extent.
+  Neither undo nor draft recovery uses the display extent as an editing limit. Each link retains
+  the largest bounds observed on server snapshots during its lifetime. This lets undo restore a
+  high or late note after an autosave. A new link starts with the current song and server limits.
+- Web imports decode into a detached song and commit just the existing song under its current
+  revision. File uploads read MIDI from memory. The in-game import commands still create a song.
+  Both editors display MIDI pitch 54 (F♯3) at grid pitch 0.
+- `GET /api/session` includes `idleTimeoutSeconds` alongside `expiresAt`. A successful music or
+  import request refreshes the browser's idle deadline, matching the server's connection lifecycle
+  without a periodic keepalive. A 401 response still closes the editor for that session.
+- Local drafts keep the original revision. Large browser drafts store pitch, tick and an index
+  into a shared list of instrument combinations (`draftFormat: 2`). Both this representation and
+  older drafts with a `notes` array can be restored. JSON downloads always contain expanded notes.
+
+The web editor uses optimistic concurrency. Read `revision` from `GET /api/music` and pass it in the
+JSON body of `PUT /api/music` or the `X-Music-Revision` header of `POST /api/import`. Metadata edits
+may omit `notes`. A successful save returns the new revision with song metadata. An import returns
+it in `music.revision`. A missing or stale revision yields HTTP 409 with `{"error":"stale_revision"}`.
+Preserve the local draft and reload before editing the new version. The in-game editor also returns
+409 when busy, with a plain-text message.
+
+Run `node --test src/test/js/editor-grid.test.cjs src/test/js/editor-save.test.cjs` to exercise
+viewport calculations, editing, audio controls, session deadlines, conflicts and draft recovery.
 
 ## Public API surface
 

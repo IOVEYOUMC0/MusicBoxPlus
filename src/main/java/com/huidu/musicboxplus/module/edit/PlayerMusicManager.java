@@ -663,21 +663,42 @@ public class PlayerMusicManager {
      * Returns true when the change was committed, false when the song is gone or the write failed.
      */
     public boolean updateMusicSync(UUID musicId, UnaryOperator<PlayerMusic> mutation) {
+        return commitMusic(musicId, null, mutation) != null;
+    }
+
+    public record MusicCommit(PlayerMusic snapshot, String revision) {}
+
+    public static final class StaleMusicRevision extends RuntimeException {
+        public StaleMusicRevision() {
+            super("The song has changed. Reload before saving.");
+        }
+    }
+
+    /** The response belongs to exactly this write even if another tab commits before it is sent. */
+    public MusicCommit updateMusicIfCurrent(UUID id, String expectedRevision, UnaryOperator<PlayerMusic> mutation) {
+        if (expectedRevision == null || expectedRevision.isBlank()) throw new StaleMusicRevision();
+        return commitMusic(id, expectedRevision, mutation);
+    }
+
+    private MusicCommit commitMusic(UUID musicId, String expectedRevision, UnaryOperator<PlayerMusic> mutation) {
         if (musicId == null || mutation == null) {
-            return false;
+            return null;
         }
         synchronized (this) {
             PlayerMusic live = musicByIdCache.get(musicId);
             if (live == null) {
-                return false;
+                return null;
             }
             // Keep the model locked in the established manager -> model order. An editor can be
             // opened after the HTTP precheck; its model mutations must not interleave between the
             // working-copy capture and successful publication. stageSnapshot never takes manager.
             synchronized (live) {
+                if (expectedRevision != null && !expectedRevision.equals(live.contentRevision())) {
+                    throw new StaleMusicRevision();
+                }
                 PlayerMusic replacement = mutation.apply(live.snapshot());
                 if (replacement == null) {
-                    return false;
+                    return null;
                 }
                 if (!musicId.equals(replacement.getUniqueId())
                         || !live.getAuthorUUID().equals(replacement.getAuthorUUID())) {
@@ -691,13 +712,13 @@ public class PlayerMusicManager {
                 try {
                     committed = saveMusicSyncInternal(replacement, request.fingerprint().notes());
                     if (!committed) {
-                        return false;
+                        return null;
                     }
                     lastSavedDigests.put(musicId, request.fingerprint().song());
                     lastSavedVersions.put(musicId, request.version());
                     live.applySnapshot(replacement);
                     com.huidu.musicboxplus.core.song.MusicBoxSongManager.invalidatePlayerMusicAdapter(musicId);
-                    return true;
+                    return new MusicCommit(replacement, request.fingerprint().song());
                 } finally {
                     if (pendingSaves.retire(musicId, request.version()) && !committed && previousPending != null) {
                         // Restore a pre-existing editor retry, not the rejected request. CAS prevents

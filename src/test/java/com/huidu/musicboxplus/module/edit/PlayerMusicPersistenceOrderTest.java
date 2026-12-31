@@ -167,6 +167,79 @@ class PlayerMusicPersistenceOrderTest {
     }
 
     @Test
+    void staleSaveOrImportDoesNotInvokeMutationOrPersistence() {
+        var writes = new ArrayList<String>();
+        var manager = new PlayerMusicManager(snapshot -> writes.add(snapshot.getName()));
+        var live = song(UUID.randomUUID(), "original");
+        UUID id = live.getUniqueId();
+        manager.stageSaveForTest(live);
+        String base = live.contentRevision();
+        var first = manager.updateMusicIfCurrent(id, base, snapshot -> {
+            snapshot.setName("first");
+            return snapshot;
+        });
+        assertEquals(first.revision(), live.contentRevision());
+        assertNotEquals(base, first.revision());
+        assertThrows(PlayerMusicManager.StaleMusicRevision.class,
+                () -> manager.updateMusicIfCurrent(id, base, snapshot -> fail("stale mutation")));
+        assertThrows(PlayerMusicManager.StaleMusicRevision.class,
+                () -> manager.updateMusicIfCurrent(id, null, snapshot -> fail("missing base")));
+        assertEquals(List.of("first"), writes);
+        assertNull(manager.pendingSaveForTest(id));
+        var second = manager.updateMusicIfCurrent(id, first.revision(), snapshot -> {
+            snapshot.setDescription("second");
+            return snapshot;
+        });
+        assertEquals("", first.snapshot().getDescription());
+        assertEquals(first.revision(), first.snapshot().contentRevision());
+        assertEquals("second", live.getDescription());
+        assertEquals("first", live.getName());
+        assertEquals(second.revision(), live.contentRevision());
+    }
+
+    @Test
+    void simultaneousTabsCanCommitOnlyOneEditFromTheSameRevision() throws Exception {
+        var manager = new PlayerMusicManager(snapshot -> true);
+        var live = song(UUID.randomUUID(), "original");
+        manager.stageSaveForTest(live);
+        String revision = live.contentRevision();
+        var start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(2)) {
+            java.util.concurrent.Callable<Boolean> save = () -> {
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                try {
+                    return manager.updateMusicIfCurrent(live.getUniqueId(), revision, snapshot -> {
+                        snapshot.setName(Thread.currentThread().getName());
+                        return snapshot;
+                    }) != null;
+                } catch (PlayerMusicManager.StaleMusicRevision conflict) {
+                    return false;
+                }
+            };
+            var first = pool.submit(save);
+            var second = pool.submit(save);
+            start.countDown();
+            assertNotEquals(first.get(5, TimeUnit.SECONDS), second.get(5, TimeUnit.SECONDS));
+        }
+        assertNotEquals(revision, live.contentRevision());
+    }
+
+    @Test
+    void unsavedEditorChangeWithSameTimestampHasADifferentRevision() {
+        UUID id = UUID.randomUUID();
+        var live = song(id, "song");
+        var withNote = new PlayerMusic(id, "song", "author", new UUID(0, 1),
+                PlayerMusic.TimeSignature.FOUR_FOUR, 120, 4, 0, 0, List.of(new MusicNote(1, 0)), "");
+        assertEquals(live.getUpdatedAt(), withNote.getUpdatedAt());
+        assertNotEquals(live.contentRevision(), withNote.contentRevision());
+        var manager = new PlayerMusicManager(snapshot -> fail("conflict reached storage"));
+        var pending = manager.stageSaveForTest(withNote);
+        assertThrows(PlayerMusicManager.StaleMusicRevision.class,
+                () -> manager.updateMusicIfCurrent(id, live.contentRevision(), snapshot -> snapshot));
+        assertSame(pending, manager.pendingSaveForTest(id));
+    }
+
+    @Test
     void liveContentIsPublishedOnlyAfterTheDetachedWriteSucceeds() {
         AtomicReference<PlayerMusic> liveRef = new AtomicReference<>();
         PlayerMusicManager manager = new PlayerMusicManager(snapshot -> {

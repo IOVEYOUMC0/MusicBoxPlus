@@ -13,6 +13,17 @@ final class WebEditorSession {
     private final AtomicInteger activeConnections = new AtomicInteger(0);
     private volatile boolean active;
     private volatile long lastActivityAt;
+    private EditBounds editBounds = new EditBounds(0, 0);
+
+    record EditBounds(int maxPitch, int maxTicks) {}
+
+    // Only bounds from server-owned song snapshots count. Deleting a high or late note and
+    // autosaving must not prevent undo in this session, including after a second tab reloads.
+    synchronized EditBounds includeSongBounds(int maxPitch, int maxTicks) {
+        editBounds = new EditBounds(Math.max(editBounds.maxPitch(), maxPitch),
+                Math.max(editBounds.maxTicks(), maxTicks));
+        return editBounds;
+    }
 
     WebEditorSession(String playerId, String musicId, int timeoutMinutes) {
         this.playerId = playerId;

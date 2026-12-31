@@ -90,7 +90,7 @@ final class MusicApiHandler implements HttpHandler {
         }
 
         PlayerMusic snapshot = music.snapshot();
-        support.writeJsonResponse(exchange, HttpStatus.OK, support.buildMusicPayload(snapshot));
+        support.writeJsonResponse(exchange, HttpStatus.OK, support.buildMusicPayload(session, snapshot));
     }
 
     private void updateMusic(HttpExchange exchange, WebEditorSession session) throws IOException {
@@ -130,15 +130,20 @@ final class MusicApiHandler implements HttpHandler {
             // the song's. This used to be `synchronized (music)` around saveMusicSync -- the song
             // monitor outside the manager's -- which is the reverse of what rename/delete do, i.e. an
             // ABBA deadlock as soon as a browser PUT and a rename overlap.
-            boolean saved = PlayerMusicManager.getInstance().updateMusicSync(musicId, working -> {
-                applyJsonUpdate(json, working);
+            JsonElement revision = json.get("revision");
+            if (revision == null || !revision.isJsonPrimitive() || !revision.getAsJsonPrimitive().isString()) {
+                support.revisionConflict(exchange);
+                return;
+            }
+            var saved = PlayerMusicManager.getInstance().updateMusicIfCurrent(musicId, revision.getAsString(), working -> {
+                applyJsonUpdate(json, working, session);
                 return working;
             });
-            if (!saved) {
+            if (saved == null) {
                 support.writeTextResponse(exchange, HttpStatus.INTERNAL_SERVER_ERROR, "Save failed");
                 return;
             }
-            support.writeTextResponse(exchange, HttpStatus.OK, "Saved");
+            support.writeJsonResponse(exchange, HttpStatus.OK, support.musicMetadata(saved.snapshot(), saved.revision()));
             // The in-game editor notification is a side channel: the save is already committed, so a
             // failure to schedule it must not turn a successful request into an HTTP 500 (it did).
             try {
@@ -146,6 +151,8 @@ final class MusicApiHandler implements HttpHandler {
             } catch (RuntimeException failure) {
                 support.logServerError("Notifying in-game editors failed for music " + musicId, failure);
             }
+        } catch (PlayerMusicManager.StaleMusicRevision conflict) {
+            support.revisionConflict(exchange);
         } catch (RejectedRequest e) {
             support.writeTextResponse(exchange, e.status, e.getMessage());
         } catch (JsonParseException e) {
@@ -177,12 +184,10 @@ final class MusicApiHandler implements HttpHandler {
      * Notes are only replaced when the request carries them, which is what keeps a title/BPM-only
      * save from re-sending (and re-inserting) the whole note table.
      */
-    private void applyJsonUpdate(JsonObject json, PlayerMusic working) {
+    private void applyJsonUpdate(JsonObject json, PlayerMusic working, WebEditorSession session) {
         // A field of the wrong JSON type used to be skipped in silence and the request still answered
         // "Saved", so the editor believed a change had landed while the song kept its old value.
         boolean replacingNotes = requireType(json, "notes", JsonElement::isJsonArray, "notes must be an array");
-        int maxPitch = support.getMaxPitchForMusic(working);
-        int maxTick = support.getMaxTickForMusic(working);
 
         if (requireType(json, "title", JsonElement::isJsonPrimitive, "title must be a string")) {
             String title = json.get("title").getAsString();
@@ -221,9 +226,10 @@ final class MusicApiHandler implements HttpHandler {
                 throw new RejectedRequest(HttpStatus.BAD_REQUEST, "Too many notes (max "
                         + MusicFileImporter.MAX_IMPORT_NOTES + ")");
             }
+            var bounds = support.editBounds(session, working);
             working.clearNotes();
             for (JsonElement elem : notesArray) {
-                MusicNote note = support.parseMusicNoteForWeb(elem, maxPitch, maxTick);
+                MusicNote note = support.parseMusicNoteForWeb(elem, bounds.maxPitch(), bounds.maxTicks());
                 if (!working.addNote(note)) {
                     throw new JsonParseException("Duplicate note at pitch " + note.getPitch() + ", tick " + note.getTick());
                 }

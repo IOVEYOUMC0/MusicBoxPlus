@@ -4,7 +4,6 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParseException;
 import com.huidu.musicboxplus.common.utils.scheduler.Scheduler;
 import com.huidu.musicboxplus.module.edit.MusicEditListener;
-import com.huidu.musicboxplus.module.edit.MusicNote;
 import com.huidu.musicboxplus.module.edit.PlayerMusic;
 import com.huidu.musicboxplus.module.edit.PlayerMusicManager;
 import com.huidu.musicboxplus.module.edit.io.MusicFileImporter;
@@ -17,7 +16,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.net.URLDecoder;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -90,50 +88,45 @@ final class ImportApiHandler implements HttpHandler {
                 return;
             }
 
-            MusicFileImporter.ImportResult importResult = readImportRequest(exchange, targetMusic);
-
-            PlayerMusic importedMusic = importResult.music();
-            PlayerMusic importedSnapshot = importedMusic.snapshot();
+            if (MusicEditListener.isInEditMode(targetMusic.getAuthorUUID())) {
+                support.writeTextResponse(exchange, HttpStatus.CONFLICT, "This song is being edited in game");
+                return;
+            }
+            String revision = exchange.getRequestHeaders().getFirst("X-Music-Revision");
+            if (revision == null || !revision.equals(targetMusic.contentRevision())) {
+                support.revisionConflict(exchange);
+                return;
+            }
+            MusicFileImporter.ImportResult importResult;
             try {
-                // Applied and saved under the manager monitor like every other write path: the
-                // merge used to be a snapshot taken before any lock, so its rollback could overwrite
-                // a change another request had already committed, and the apply/save pair could
-                // interleave with a browser PUT.
-                boolean saved = PlayerMusicManager.getInstance().updateMusicSync(
-                        targetMusic.getUniqueId(), working -> {
-                            working.setName(importedSnapshot.getName());
-                            working.setBpm(importedSnapshot.getBpm());
-                            working.setBeatSubdivision(importedSnapshot.getBeatSubdivision());
-                            working.setTimeSignature(importedSnapshot.getTimeSignature());
-                            working.setDescription(importedSnapshot.getDescription());
-                            working.clearNotes();
-                            for (MusicNote note : importedSnapshot.getNotes()) {
-                                working.addNote(new MusicNote(note.getPitch(), note.getTick(),
-                                        new ArrayList<>(note.getInstruments())));
-                            }
-                            return working;
-                        });
-                if (!saved) {
-                    support.writeTextResponse(exchange, HttpStatus.INTERNAL_SERVER_ERROR, "Import save failed");
-                    return;
-                }
-                // Bukkit player lookups belong on the server thread; the HTTP worker only hands the id
-                // over. The import is already committed, so a scheduling failure must not turn the
-                // response into a 500.
-                try {
-                    Scheduler.global(() -> MusicEditListener.notifyMusicUpdated(targetMusic.getUniqueId()));
-                } catch (RuntimeException failure) {
-                    support.logServerError("Notifying in-game editors failed after import", failure);
-                }
-            } finally {
-                PlayerMusicManager.getInstance().deleteMusic(importedMusic.getUniqueId());
+                importResult = readImportRequest(exchange, targetMusic);
+            } catch (IOException invalid) {
+                // Report a bad upload or an unreadable server file without disclosing paths.
+                support.writeTextResponse(exchange, HttpStatus.BAD_REQUEST, "Cannot read NBS or MIDI file");
+                return;
+            }
+
+            // Parsing is detached. Recheck the revision under the manager lock, then commit just
+            // the target song. Never insert a second library entry, even transiently.
+            PlayerMusicManager.MusicCommit saved = PlayerMusicManager.getInstance().updateMusicIfCurrent(
+                    targetMusic.getUniqueId(), revision, working -> replacement(working, importResult.music()));
+            if (saved == null) {
+                support.writeTextResponse(exchange, HttpStatus.INTERNAL_SERVER_ERROR, "Import save failed");
+                return;
+            }
+            try {
+                Scheduler.global(() -> MusicEditListener.notifyMusicUpdated(targetMusic.getUniqueId()));
+            } catch (RuntimeException failure) {
+                support.logServerError("Notifying in-game editors failed after import", failure);
             }
 
             Map<String, Object> response = new HashMap<>();
             response.put("format", importResult.format().getDisplayName());
             response.put("warnings", importResult.warnings());
-            response.put("music", support.buildMusicPayload(targetMusic.snapshot()));
+            response.put("music", support.buildMusicPayload(session, saved.snapshot()));
             support.writeJsonResponse(exchange, HttpStatus.OK, response);
+        } catch (PlayerMusicManager.StaleMusicRevision conflict) {
+            support.revisionConflict(exchange);
         } catch (JsonParseException e) {
             support.writeTextResponse(exchange, HttpStatus.BAD_REQUEST, "Invalid JSON: " + e.getMessage());
         } catch (IllegalArgumentException e) {
@@ -155,7 +148,8 @@ final class ImportApiHandler implements HttpHandler {
         String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
         if (contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("multipart/form-data")) {
             UploadedImportFile upload = parseMultipartUpload(exchange, contentType);
-            return importUploadedFile(upload, targetMusic);
+            return MusicFileImporter.getInstance().parseFromBytes(upload.fileName(), upload.bytes(),
+                    targetMusic.getAuthor(), targetMusic.getAuthorUUID());
         }
 
         String body = support.readRequestBody(exchange, support.getMaxRequestSize());
@@ -166,7 +160,7 @@ final class ImportApiHandler implements HttpHandler {
 
         String requestedPath = json.get("path").getAsString();
         return MusicFileImporter.getInstance()
-                .importByName(requestedPath, targetMusic.getAuthor(), targetMusic.getAuthorUUID());
+                .parseByName(requestedPath, targetMusic.getAuthor(), targetMusic.getAuthorUUID());
     }
 
     private UploadedImportFile parseMultipartUpload(HttpExchange exchange, String contentType) throws IOException {
@@ -362,23 +356,18 @@ final class ImportApiHandler implements HttpHandler {
         }
     }
 
-    private MusicFileImporter.ImportResult importUploadedFile(UploadedImportFile upload, PlayerMusic targetMusic) throws IOException {
-        String safeName = upload.fileName();
-        MusicFileImporter.ImportResult result = MusicFileImporter.getInstance()
-                .importFromBytes(safeName, upload.bytes(), targetMusic.getAuthor(), targetMusic.getAuthorUUID());
-        // Through the same sanitizer as every other name write. The title comes from the uploaded
-        // file, and names are substituted into language strings that are then MiniMessage-parsed,
-        // so an unfiltered one becomes live markup in the admin's review chat.
-        String importedName = PlayerMusicManager.getInstance().validateMusicName(result.music().getName());
-        result.music().setName(importedName == null || importedName.isBlank()
-                ? stripFileExtension(safeName)
-                : importedName);
-        return result;
-    }
-
-    private String stripFileExtension(String fileName) {
-        int dotIndex = fileName.lastIndexOf('.');
-        return dotIndex > 0 ? fileName.substring(0, dotIndex) : fileName;
+    static PlayerMusic replacement(PlayerMusic current, PlayerMusic parsed) {
+        if (parsed.getNoteCount() == 0 && current.getNoteCount() > 0) {
+            throw new IllegalArgumentException("Import contains no playable notes");
+        }
+        // Apply the same name rules for server files, uploaded headers and file-name fallbacks.
+        String title = PlayerMusicManager.getInstance().validateMusicName(parsed.getName());
+        // The parser owns these notes exclusively. The commit publishes an independent snapshot
+        // to the live model, without rebuilding the two note indexes on the working copy.
+        return new PlayerMusic(current.getUniqueId(), title == null || title.isBlank() ? current.getName() : title,
+                current.getAuthor(), current.getAuthorUUID(), parsed.getTimeSignature(), parsed.getBpm(),
+                parsed.getBeatSubdivision(), current.getCreatedAt(), System.currentTimeMillis(),
+                parsed.getNotes(), parsed.getDescription());
     }
 
     private record UploadedImportFile(String fileName, byte[] bytes) {

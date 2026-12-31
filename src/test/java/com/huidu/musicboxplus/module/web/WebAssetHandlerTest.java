@@ -129,6 +129,25 @@ class WebAssetHandlerTest {
     }
 
     @Test
+    void editorEntryPointsRevalidateAcrossPluginUpgrades() throws Exception {
+        var store = bundledStore();
+        for (String path : new String[]{"/index.html", "/js/app.js", "/css/style.css"}) {
+            var asset = store.load(path);
+            Exchange initial = get("gzip");
+            serve(store, asset, path, initial);
+            assertEquals("no-cache", initial.response.getFirst("Cache-Control"));
+            Exchange cached = get("gzip");
+            cached.request.set("If-None-Match", asset.etag());
+            serve(store, asset, path, cached);
+            assertEquals(304, cached.status);
+            assertEquals("no-cache", cached.response.getFirst("Cache-Control"));
+        }
+        Exchange image = get("gzip");
+        serve(store, store.load("/img/icon.png"), "/img/icon.png", image);
+        assertEquals("public, max-age=86400", image.response.getFirst("Cache-Control"));
+    }
+
+    @Test
     void notModifiedKeepsEncodingAndOriginVaryAndHasNoBody() throws Exception {
         WebAssetHandler.AssetStore store = bundledStore();
         WebAssetHandler.CachedAsset asset = store.load("/app.js");

@@ -1,139 +1,196 @@
 <!DOCTYPE html>
-<html lang="zh">
+<html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>MusicBox Web Editor</title>
-    <link rel="stylesheet" href="css/style.css">
+    <meta name="theme-color" content="#151a22">
+    <title>MusicBox · 乐谱编辑器</title>
+    <link rel="stylesheet" href="css/style.css?v=roll-2">
 </head>
 <body>
     <div id="app">
         <header class="header">
-            <h1>MusicBox Web Editor</h1>
+            <h1><span class="brand"><svg class="icon icon-logo filled" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h4v2h4v2h2v4h-2v-2h-4v8h-2v2H4v-2H2v-4h2v-2h4z"/></svg></span><span>MusicBox</span></h1>
             <div class="header-info">
-                <span id="music-name">加载中...</span>
+                <span id="music-name">加载中…</span>
                 <span id="note-count">0 音符</span>
             </div>
+            <span id="save-state" class="save-state" role="status">加载中</span>
+            <button id="btn-help" title="操作指南 (?)" aria-label="操作指南"><svg class="icon icon-help" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16v.2M9.7 9a2.4 2.4 0 1 1 3.6 2c-1 .6-1.3 1-1.3 2M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0Z"/></svg><span>操作指南</span></button>
+            <button id="btn-save" title="保存 (Ctrl / ⌘ + S)" aria-label="保存" class="btn-primary" disabled><svg class="icon icon-save" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Zm2 0v6h9V3M7 21v-8h10v8"/></svg><span>保存</span></button>
         </header>
-        
-        <div class="toolbar">
-            <div class="toolbar-group">
-                <button id="btn-play" title="播放">播放</button>
-                <button id="btn-stop" title="停止">停止</button>
+
+        <div class="toolbar" role="group" aria-label="编辑工具">
+            <div class="toolbar-group playback">
+                <button id="btn-play" title="播放或暂停 (空格)" aria-label="播放"><svg class="icon icon-play filled" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4v16l14-8Z"/></svg><svg class="icon icon-pause filled" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg><span>播放</span></button>
+                <button id="btn-stop" title="停止并回到开头" aria-label="停止"><svg class="icon icon-stop filled" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5h14v14H5z"/></svg></button>
             </div>
-            <div class="toolbar-group">
-                <button id="btn-undo" title="撤销">撤销</button>
-                <button id="btn-redo" title="重做">重做</button>
+            <div class="toolbar-group tools" role="group" aria-label="网格工具">
+                <button id="btn-draw" title="绘制" aria-label="绘制" data-tool="draw" aria-pressed="true"><svg class="icon icon-draw" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1ZM14 6l4 4"/></svg><span>绘制</span></button>
+                <button id="btn-select" title="框选" aria-label="框选" data-tool="select" aria-pressed="false"><svg class="icon icon-select" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H4v4m8-4h1m4 0h3v4M4 12v1m0 4v3h4m4 0h1m4 0h3v-3m0-4v-1"/></svg><span>框选</span></button>
+                <button id="btn-erase" title="擦除" aria-label="擦除" data-tool="erase" aria-pressed="false"><svg class="icon icon-erase" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 20 3 14 14 3l7 7-10 10Zm0 0h12M8 9l7 7"/></svg><span>擦除</span></button>
             </div>
-            <div class="toolbar-group">
-                <button id="btn-copy" title="复制">复制</button>
-                <button id="btn-paste" title="粘贴">粘贴</button>
-                <button id="btn-delete" title="删除">删除</button>
+            <div class="toolbar-group history">
+                <button id="btn-undo" title="撤销 (Ctrl / ⌘ + Z)" aria-label="撤销" disabled><svg class="icon icon-undo" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5-6 6 6 6M4 11h10a6 6 0 0 1 6 6v2"/></svg></button>
+                <button id="btn-redo" title="重做 (Ctrl / ⌘ + Shift + Z)" aria-label="重做" disabled><svg class="icon icon-redo" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 6 6-6 6m5-6H10a6 6 0 0 0-6 6v2"/></svg></button>
             </div>
-            <div class="toolbar-group">
-                <button id="btn-clear" title="清空">清空</button>
-                <button id="btn-import" title="导入音乐文件">导入</button>
+            <div class="toolbar-group clipboard">
+                <button id="btn-copy" title="复制选中音符 (Ctrl / ⌘ + C)" aria-label="复制" disabled><svg class="icon icon-copy" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 9h12v12H9V9ZM15 6V3H3v12h3"/></svg><span>复制</span></button>
+                <button id="btn-paste" title="从定位处或视野左侧粘贴 (Ctrl / ⌘ + V)" aria-label="粘贴" disabled><svg class="icon icon-paste" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5H5v16h14V5h-4M9 3h6v4H9ZM9 12h6m-6 4h4"/></svg><span>粘贴</span></button>
+                <button id="btn-delete" title="删除选中音符 (Delete)" aria-label="删除" disabled><svg class="icon icon-delete" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15m-8 4v7m4-7v7"/></svg><span>删除</span></button>
             </div>
-            <div class="toolbar-group toolbar-right">
-                <span id="save-state" class="save-state">已保存</span>
-                <button id="btn-save" class="btn-primary">保存</button>
+            <div class="toolbar-group files">
+                <button id="btn-import" title="导入 NBS 或 MIDI" aria-label="导入"><svg class="icon icon-import" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></svg><span>导入</span></button>
+                <button id="btn-clear" title="清空全部音符" aria-label="清空" disabled><svg class="icon icon-clear" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M7 2v4m10-4v4M5 6v15h14V6M9 11l6 6m0-6-6 6"/></svg><span>清空</span></button>
             </div>
         </div>
 
-        <div class="main-container">
-            <div class="sidebar-left">
-                <h3>乐器选择</h3>
-                <div id="instrument-list" class="instrument-list">
-                    <!-- 乐器列表将通过 JS 动态生成 -->
-                </div>
-            </div>
+        <div id="draft-warning" role="alert" hidden>
+            <span>浏览器未能保存本地草稿，请保存作品或下载副本。</span>
+            <button id="btn-download">下载草稿 JSON</button>
+        </div>
 
-            <div class="editor-container">
+        <main class="main-container">
+            <div class="panel-shade" hidden></div>
+            <aside class="sidebar-left" id="instruments" aria-label="乐器">
+                <h2>乐器 <span id="instrument-count"></span><button class="close-panel" aria-label="关闭乐器面板"><svg class="icon icon-close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button></h2>
+                <label class="instrument-search">
+                    <svg class="icon icon-search" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0Zm-2 6 5 5"/></svg>
+                    <input id="instrument-search" type="search" placeholder="搜索乐器" aria-label="搜索乐器" autocomplete="off">
+                </label>
+                <div id="instrument-list" class="instrument-list"></div>
+                <p class="empty-search" hidden>没有匹配的乐器</p>
+            </aside>
+
+            <section class="editor-container" aria-label="钢琴卷帘">
+                <div class="editor-bar">
+                    <button id="btn-instruments" class="open-panel" aria-label="选择乐器" aria-controls="instruments" aria-expanded="false">
+                        <svg class="icon icon-instruments" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/></svg><span id="active-instrument">乐器</span>
+                    </button>
+                    <button id="btn-focus" title="回到第一个音符 (Home)" aria-label="定位音符"><svg class="icon icon-focus" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5M9 12h6m-3-3v6"/></svg><span>定位音符</span></button>
+                    <span id="visible-range"></span>
+                    <div class="zoom-controls" role="group" aria-label="网格缩放">
+                        <button id="btn-zoom-out" title="缩小网格" aria-label="缩小"><svg class="icon icon-minus" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
+                        <button id="btn-zoom-reset" title="恢复默认缩放" aria-label="恢复默认缩放">100%</button>
+                        <button id="btn-zoom-in" title="放大网格" aria-label="放大"><svg class="icon icon-plus" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14m-7-7v14"/></svg></button>
+                    </div>
+                    <button id="btn-properties" title="作品属性与选区" aria-label="属性" class="open-panel" aria-controls="properties" aria-expanded="false"><svg class="icon icon-properties" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6m4 0h8M3 12h11m4 0h3M3 18h3m4 0h11M9 4h4v4H9Zm5 6h4v4h-4Zm-8 6h4v4H6Z"/></svg><span>属性</span></button>
+                </div>
                 <div class="piano-roll">
                     <div class="grid-container">
                         <div class="piano-roll-inner" id="piano-roll-inner">
-                            <div class="corner-cell"></div>
-                            <div class="time-ruler" id="time-ruler">
-                                <!-- 时间标尺将通过 JS 动态生成 -->
-                            </div>
-                            <div class="piano-keys" id="piano-keys">
-                                <!-- 钢琴键将通过 JS 动态生成 -->
-                            </div>
-                            <div class="note-grid" id="note-grid">
-                                <!-- 音符网格将通过 JS 动态生成 -->
-                            </div>
+                            <div class="corner-cell">Tick</div>
+                            <div class="time-ruler" id="time-ruler" title="点击时间标尺定位"></div>
+                            <div class="piano-keys" id="piano-keys"></div>
+                            <div class="note-grid" id="note-grid" data-tool="draw" tabindex="0" aria-label="音符网格"></div>
+                            <div id="selection-box" hidden></div>
                         </div>
                     </div>
                     <div class="scrollbar-vertical">
-                        <input type="range" id="scroll-vertical" min="0" max="0" value="0" title="垂直滚动">
+                        <input type="range" id="scroll-vertical" min="0" max="0" value="0" title="垂直滚动" aria-label="音高范围">
                     </div>
                 </div>
                 <div class="scrollbar-horizontal">
-                    <input type="range" id="scroll-horizontal" min="0" max="100" value="0">
+                    <input type="range" id="scroll-horizontal" min="0" max="100" value="0" aria-label="水平滚动">
                 </div>
-            </div>
+            </section>
 
-            <div class="sidebar-right">
-                <h3>属性</h3>
+            <aside class="sidebar-right" id="properties" aria-label="作品属性与选区">
+                <h2>作品属性<button class="close-panel" aria-label="关闭属性面板"><svg class="icon icon-close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button></h2>
                 <div class="property-panel">
-                    <div class="property-group">
-                        <label>标题</label>
-                        <input type="text" id="title-input" placeholder="歌曲名称">
+                    <div class="property-group wide">
+                        <label for="title-input">标题</label>
+                        <input type="text" id="title-input" maxlength="100" placeholder="歌曲名称">
                     </div>
                     <div class="property-group">
-                        <label>BPM</label>
+                        <label for="bpm-input">速度 BPM</label>
                         <input type="number" id="bpm-input" min="20" max="1000" value="120">
                     </div>
                     <div class="property-group">
-                        <label>拍号</label>
+                        <label for="time-signature-input">拍号</label>
                         <select id="time-signature-input"></select>
                     </div>
                     <div class="property-group">
-                        <label>细分</label>
+                        <label for="subdivision-input">每拍细分</label>
                         <input type="number" id="subdivision-input" min="1" max="16" value="4">
                     </div>
                     <div class="property-group">
-                        <label>描述</label>
-                        <textarea id="description-input" rows="4" maxlength="1000" placeholder="歌曲说明"></textarea>
-                    </div>
-                    <div class="property-group">
-                        <label>最大 Tick</label>
+                        <span>Tick 上限</span>
                         <span id="max-ticks">10000</span>
                     </div>
+                    <div class="property-group wide">
+                        <label for="description-input">描述</label>
+                        <textarea id="description-input" rows="3" maxlength="1000" placeholder="为作品添加说明…"></textarea>
+                    </div>
                 </div>
-                
-                <h3>选中音符</h3>
-                <div id="selected-note-info" class="selected-note-info">
-                    <p>未选中音符</p>
+                <h2 class="selection-heading">选中音符 <span id="selection-count">0</span></h2>
+                <div id="selected-note-info" class="selected-note-info"></div>
+                <div id="layer-controls" hidden>
+                    <p>当前乐器 <strong id="layer-instrument"></strong></p>
+                    <div>
+                        <button id="btn-replace-layer" title="将选中音符的全部乐器换成当前乐器">替换</button>
+                        <button id="btn-add-layer" title="给选中音符叠加当前乐器">叠加</button>
+                        <button id="btn-remove-layer" title="移除当前乐器，每个音符保留至少一种乐器">移除</button>
+                    </div>
                 </div>
-            </div>
-        </div>
+            </aside>
+        </main>
 
-        <div class="status-bar">
-            <span id="status-text">就绪</span>
+        <footer class="status-bar">
+            <span id="status-text" role="status">正在加载…</span>
             <div class="transport-controls">
-                <span id="tick-display">Tick: 0</span>
-                <input type="range" id="playhead-slider" min="0" max="0" value="0" title="播放位置">
-                <span id="metronome-light" class="metronome-light" title="节拍器"></span>
+                <div class="position-control">
+                    <span id="metronome-light" class="metronome-light" title="节拍器"></span>
+                    <label id="tick-display">Tick
+                        <input type="number" id="tick-input" min="0" step="1" value="0" inputmode="numeric" title="输入 Tick 后按回车定位" aria-label="定位到 Tick">
+                    </label>
+                    <input type="range" id="playhead-slider" min="0" max="0" value="0" title="播放位置" aria-label="播放位置">
+                </div>
                 <label class="speed-control">
-                    <span>速度</span>
-                    <input type="range" id="speed-slider" min="25" max="200" value="100" title="播放速度">
-                    <span id="speed-value">1.0x</span>
+                    <svg class="icon icon-speed" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 18a10 10 0 1 1 16 0H4ZM12 14l5-6"/></svg>
+                    <input type="range" id="speed-slider" min="25" max="200" value="100" title="试听速度" aria-label="试听速度">
+                    <span id="speed-value">1×</span>
                 </label>
                 <label class="volume-control">
-                    <span>音量</span>
-                    <input type="range" id="volume-slider" min="0" max="100" value="70">
+                    <svg class="icon icon-volume" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-5v16l-5-5H3Zm13 0a5 5 0 0 1 0 6m3-9a9 9 0 0 1 0 12"/></svg>
+                    <input type="range" id="volume-slider" min="0" max="100" value="70" title="试听音量" aria-label="试听音量">
                     <span id="volume-value">70%</span>
                 </label>
             </div>
-        </div>
+        </footer>
     </div>
 
-    <div id="import-modal" class="modal hidden">
+    <dialog id="help-dialog" class="modal-content" aria-labelledby="help-heading">
+        <div class="modal-header">
+            <h2 id="help-heading">操作指南</h2>
+            <button id="close-help" aria-label="关闭操作指南"><svg class="icon icon-close" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+        </div>
+        <dl>
+            <dt>绘制</dt><dd>点按空白格添加音符，拖动可连续绘制。点已有音符选中，拖动可移动。</dd>
+            <dt>框选</dt><dd>拖出矩形选择一组音符。按住 Ctrl、⌘ 或 Alt 点按可多选，Shift 点按可选取范围。</dd>
+            <dt>擦除</dt><dd>点按或拖动擦除，也可以按住鼠标右键拖动。</dd>
+            <dt>乐器</dt><dd>点击琴键试听。选中音符后，在属性面板替换、叠加或移除当前乐器。</dd>
+            <dt>定位</dt><dd>点击标尺或在底部输入 Tick 指定试听与粘贴起点。遇到已有音符时，粘贴会向后找空位。</dd>
+        </dl>
+        <h3>快捷键</h3>
+        <dl class="shortcuts">
+            <dt>空格 / Home</dt><dd>播放或暂停 / 定位音符</dd>
+            <dt>方向键</dt><dd>移动选区，按住 Ctrl 左右移一拍</dd>
+            <dt>Shift + 滚轮</dt><dd>横向滚动</dd>
+            <dt>Ctrl + 滚轮</dt><dd>以指针位置为中心缩放</dd>
+            <dt>Ctrl + A / Esc</dt><dd>全选 / 取消选区</dd>
+            <dt>Ctrl + C / V</dt><dd>复制 / 粘贴</dd>
+            <dt>Ctrl + Z / Y</dt><dd>撤销 / 重做</dd>
+            <dt>Ctrl + S</dt><dd>保存作品</dd>
+        </dl>
+        <p>Mac 可使用 ⌘ 代替 Ctrl。浏览器试听使用合成音色，实际音色以游戏为准。</p>
+    </dialog>
+
+    <dialog id="import-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="导入音乐">
         <div class="modal-content">
-            <div class="modal-header">导入音乐</div>
+            <div class="modal-header">导入音乐<button id="import-backup" type="button">下载草稿 JSON</button></div>
             <div class="modal-body">
-                <p class="import-notice">导入会立即替换并保存当前作品，清空撤销记录。需要保留原作时，请先导出备份。</p>
+                <p class="import-notice">导入会立即替换并保存当前作品，清空撤销记录。此处只接受 NBS 或 MIDI 文件。</p>
                 <div class="import-field">
                     <label for="import-file-input">本地文件</label>
                     <input id="import-file-input" type="file" accept=".nbs,.mid,.midi,audio/midi">
@@ -143,14 +200,15 @@
                     <label for="import-path-input">服务器文件名</label>
                     <input id="import-path-input" type="text" placeholder="例如 imports/demo.nbs">
                 </div>
+                <p id="import-feedback" role="status"></p>
             </div>
             <div class="modal-footer">
                 <button id="import-cancel" class="modal-btn cancel" type="button">取消</button>
                 <button id="import-confirm" class="modal-btn confirm" type="button">替换并导入</button>
             </div>
         </div>
-    </div>
+    </dialog>
 
-    <script src="js/app.js"></script>
+    <script src="js/app.js?v=roll-2"></script>
 </body>
 </html>

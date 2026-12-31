@@ -16,7 +16,8 @@ record SongContentFingerprint(String song, String notes) {
             var instruments = note.getInstruments();
             putInt(noteDigest, instruments.size());
             for (var instrument : instruments) {
-                // Digests are retained only in this process, never persisted between plugin builds.
+                // Persistence caches are local to this process. Reordering the enum also
+                // expires old web revisions, so the client must reload before saving.
                 // Ordinals avoid UTF-8 byte arrays per note/instrument on every save.
                 putInt(noteDigest, instrument.ordinal());
             }

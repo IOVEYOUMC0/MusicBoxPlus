@@ -5,6 +5,8 @@ public final class NotePitchMapper {
     public static final int MAX_NBS_KEY = 87;
     public static final int MINECRAFT_MIN_NBS_KEY = 33;
     public static final int MINECRAFT_MAX_NBS_KEY = 57;
+    // NBS key 0 is MIDI A0 (21). Minecraft starts at NBS key 33, i.e. MIDI F#3.
+    public static final int MIDI_KEY_FOR_EDITOR_PITCH_ZERO = 21 + MINECRAFT_MIN_NBS_KEY;
     public static final int MIN_EDITOR_PITCH = 0;
     public static final int MAX_EDITOR_PITCH = 119;
 
@@ -32,8 +34,7 @@ public final class NotePitchMapper {
     }
 
     public static int midiKeyToEditorPitch(int midiKey) {
-        // NBS stores MIDI A0 (21) as key 0, while editor pitch 0 is Minecraft key 33.
-        return clamp(midiKey - (21 + MINECRAFT_MIN_NBS_KEY), MIN_EDITOR_PITCH, MAX_EDITOR_PITCH);
+        return clamp(midiKey - MIDI_KEY_FOR_EDITOR_PITCH_ZERO, MIN_EDITOR_PITCH, MAX_EDITOR_PITCH);
     }
 
     public static int editorPitchToBukkitNote(int editorPitch, boolean enable10Octave) {

@@ -181,8 +181,11 @@ final class WebAssetHandler implements HttpHandler {
         String etag = asset.etag();
         corsHeaderSetter.accept(exchange);
         exchange.getResponseHeaders().add("Vary", "Accept-Encoding");
-        exchange.getResponseHeaders().set("Cache-Control", asset.key().source() == AssetSource.CUSTOM
-                ? "public, max-age=3600" : "public, max-age=86400");
+        // The editor and the write protocol ship together. Revalidate their entry points
+        // after a plugin upgrade while still allowing the ETag/304 fast path.
+        boolean editor = path.equals("/index.html") || path.equals("/js/app.js") || path.equals("/css/style.css");
+        String cache = asset.key().source() == AssetSource.CUSTOM ? "public, max-age=3600" : "public, max-age=86400";
+        exchange.getResponseHeaders().set("Cache-Control", editor ? "no-cache" : cache);
         exchange.getResponseHeaders().set("ETag", etag);
         if (sendNotModified(exchange, etag)) {
             return;

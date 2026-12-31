@@ -11,7 +11,6 @@ import com.huidu.musicboxplus.core.nbs.RawNbsSong;
 import com.huidu.musicboxplus.module.edit.MusicNote;
 import com.huidu.musicboxplus.module.edit.NotePitchMapper;
 import com.huidu.musicboxplus.module.edit.PlayerMusic;
-import com.huidu.musicboxplus.module.edit.PlayerMusicManager;
 import org.bukkit.entity.Player;
 
 import java.io.File;
@@ -55,6 +54,10 @@ public class NBSImporter {
     }
 
     MusicFileImporter.ImportResult importSong(RawNbsSong song, String author, UUID authorUUID, String fileName) throws IOException {
+        return MusicFileImporter.saveNewSong(parseSong(song, author, authorUUID, fileName));
+    }
+
+    MusicFileImporter.ImportResult parseSong(RawNbsSong song, String author, UUID authorUUID, String fileName) throws IOException {
         // The imported file's name, minus its extension, is the fallback for a header title that
         // cannot be carrying the name -- an empty one, one that is all '?', or one that sits inside
         // the single-byte space while the file name does not (see StringUtils.songNameFromHeader).
@@ -83,13 +86,7 @@ public class NBSImporter {
             throw new IOException("Imported file has too many notes ("
                     + music.getNoteCount() + " > " + MusicFileImporter.MAX_IMPORT_NOTES + ")");
         }
-        if (!PlayerMusicManager.getInstance().saveMusicSync(music)) {
-            // saveMusicSync caches before writing; without this the failed import stays in the
-            // player's library as a phantom entry with no database row behind it.
-            PlayerMusicManager.getInstance().discardUnsavedMusic(music);
-            throw new IllegalStateException("Failed to save imported music");
-        }
-        DebugLogger.debug("NBS import completed: " + name + ", notes: " + music.getNoteCount()
+        DebugLogger.debug("NBS decoded: " + name + ", notes: " + music.getNoteCount()
                 + ", BPM: " + tempoMapping.bpm()
                 + ", subdivision: " + tempoMapping.beatSubdivision()
                 + ", source speed: " + speed);

@@ -250,8 +250,7 @@ public class MusicNote {
     }
 
     public static String getNoteName(int pitch) {
-        int noteIndex = pitch % 12;
-        int octave = pitch / 12;
-        return NOTE_NAMES[noteIndex] + (octave + 1);
+        int midiKey = NotePitchMapper.MIDI_KEY_FOR_EDITOR_PITCH_ZERO + pitch;
+        return NOTE_NAMES[midiKey % 12] + (midiKey / 12 - 1);
     }
 }
